@@ -1,0 +1,199 @@
+/*
+ * FaOChess — Desktop entry point & main loop
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "fao_app.h"
+#include "sol_backend.h"
+#include "sol_gpu.h"
+#include "ui/fao_menu.h"
+#include "ui/fao_widgets.h"
+
+static bool fao_try_load_font(sol_font_t *font, const char *rel_a,
+                              const char *rel_b, int32_t px) {
+    if (sol_font_load_ttf_file(font, rel_a, px, NULL) == SOL_OK) {
+        return true;
+    }
+    return sol_font_load_ttf_file(font, rel_b, px, NULL) == SOL_OK;
+}
+
+static void fao_app_init(fao_app_t *app, int32_t w, int32_t h,
+                         const sol_gpu_t *gpu) {
+    memset(app, 0, sizeof(*app));
+    app->screen = FAO_SCREEN_MENU;
+    app->running = true;
+    app->win_w = w;
+    app->win_h = h;
+    app->start_ms = sol_time_ms();
+    app->now_ms = app->start_ms;
+    app->dt_ms = 16u;
+
+    app->has_ui =
+        fao_try_load_font(&app->font_ui, "assets/fonts/Inter_24pt-Regular.ttf",
+                          "../assets/fonts/Inter_24pt-Regular.ttf", 18);
+    app->has_ui_bold = fao_try_load_font(
+        &app->font_ui_bold, "assets/fonts/Inter_24pt-Bold.ttf",
+        "../assets/fonts/Inter_24pt-Bold.ttf", 24);
+    app->has_mono_bold = fao_try_load_font(
+        &app->font_mono_bold, "assets/fonts/JetBrainsMono-Bold.ttf",
+        "../assets/fonts/JetBrainsMono-Bold.ttf", 14);
+
+    fao_menu_init(app);
+
+    if (gpu != NULL) {
+        snprintf(app->backend_label, sizeof(app->backend_label), "GPU: %s",
+                 sol_gpu_adapter_name(gpu));
+    } else {
+        snprintf(app->backend_label, sizeof(app->backend_label), "SW: %s",
+                 sol_simd_backend_name());
+    }
+}
+
+static void fao_app_destroy(fao_app_t *app) {
+    if (app->has_ui) {
+        sol_font_destroy(&app->font_ui);
+    }
+    if (app->has_ui_bold) {
+        sol_font_destroy(&app->font_ui_bold);
+    }
+    if (app->has_mono_bold) {
+        sol_font_destroy(&app->font_mono_bold);
+    }
+}
+
+int main(void) {
+    sol_window_desc_t desc;
+    sol_window_t *win;
+    sol_gpu_t *gpu;
+    sol_cmd_list_t cmds;
+    fao_app_t app;
+    uint64_t last_ms;
+
+    sol_mt_init(0);
+
+    memset(&desc, 0, sizeof(desc));
+    desc.title = "FaOChess";
+    desc.x = SOL_WINDOW_POS_CENTERED;
+    desc.y = SOL_WINDOW_POS_CENTERED;
+    desc.width = 1280;
+    desc.height = 800;
+    desc.flags = SOL_WIN_RESIZABLE;
+
+    win = sol_window_create_ex(&desc);
+    if (win == NULL) {
+        sol_mt_shutdown();
+        return 1;
+    }
+
+    gpu = sol_gpu_create(win);
+    if (sol_cmd_list_init(&cmds, 2048u) != SOL_OK) {
+        sol_gpu_destroy(gpu);
+        sol_window_destroy(win);
+        sol_mt_shutdown();
+        return 1;
+    }
+
+    {
+        int32_t w = 1280;
+        int32_t h = 800;
+        sol_window_get_size(win, &w, &h);
+        fao_app_init(&app, w, h, gpu);
+    }
+
+    last_ms = sol_time_ms();
+
+    while (app.running) {
+        sol_event_t ev;
+        uint64_t now;
+
+        while (sol_window_poll_event(win, &ev)) {
+            switch (ev.type) {
+            case SOL_EVENT_QUIT:
+                app.running = false;
+                break;
+            case SOL_EVENT_RESIZE:
+                app.win_w = ev.width;
+                app.win_h = ev.height;
+                break;
+            case SOL_EVENT_MOUSE_MOVE:
+                app.mouse_x = ev.x;
+                app.mouse_y = ev.y;
+                break;
+            case SOL_EVENT_MOUSE_DOWN:
+                if (ev.button == SOL_MOUSE_LEFT) {
+                    app.mouse_x = ev.x;
+                    app.mouse_y = ev.y;
+                    app.mouse_down = true;
+                    app.mouse_pressed = true;
+                }
+                break;
+            case SOL_EVENT_MOUSE_UP:
+                if (ev.button == SOL_MOUSE_LEFT) {
+                    app.mouse_x = ev.x;
+                    app.mouse_y = ev.y;
+                    app.mouse_down = false;
+                    app.mouse_released = true;
+                }
+                break;
+            case SOL_EVENT_KEY_DOWN:
+                if (ev.key == SOL_KEY_ESCAPE) {
+                    if (app.screen == FAO_SCREEN_BOT_SETUP ||
+                        app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+                        app.screen = FAO_SCREEN_MENU;
+                    } else {
+                        app.running = false;
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        }
+
+        if (!app.running) {
+            break;
+        }
+        if (app.win_w <= 0 || app.win_h <= 0) {
+            sol_sleep_ms(16u);
+            continue;
+        }
+
+        now = sol_time_ms();
+        app.dt_ms = (uint32_t)((now > last_ms) ? (now - last_ms) : 1ull);
+        if (app.dt_ms > 100u) {
+            app.dt_ms = 100u;
+        }
+        last_ms = now;
+        app.now_ms = now;
+
+        fao_menu_update(&app);
+        app.mouse_pressed = false;
+        app.mouse_released = false;
+
+        sol_cmd_list_reset(&cmds);
+        fao_render_background(&app, &cmds);
+        fao_menu_render(&app, &cmds);
+        fao_render_toast(&app, &cmds);
+
+        if (gpu != NULL && sol_gpu_exec(gpu, &cmds, app.win_w, app.win_h)) {
+            sol_gpu_present(gpu, true);
+        } else {
+            sol_surface_t *surf = sol_window_surface(win);
+            if (surf != NULL) {
+                sol_cmd_exec_software(&cmds, surf);
+                sol_window_present(win);
+            }
+            sol_sleep_ms(8u);
+        }
+    }
+
+    fao_app_destroy(&app);
+    sol_cmd_list_destroy(&cmds);
+    sol_gpu_destroy(gpu);
+    sol_window_destroy(win);
+    sol_mt_shutdown();
+    return 0;
+}
