@@ -1,0 +1,45 @@
+# Build outputs
+build/
+build-*/
+cmake-build-*/
+out/
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+*.obj
+*.o
+*.pdb
+
+# Android / Gradle / NDK
+client/android/.gradle/
+client/android/local.properties
+client/android/**/build/
+client/android/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Stockfish binaries & huge NNUE weights (provided via build script / release)
+third_party/stockfish/
+*.nnue
+
+# Server runtime, databases & secrets
+server/data/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pem
+*.key
+
+# IDE & OS
+.vscode/
+.idea/
+.vs/
+*.user
+Thumbs.db
+.DS_Store
