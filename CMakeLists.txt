@@ -13,6 +13,7 @@ set(FAO_SOURCES
     client/ui/fao_icons.c
     client/ui/fao_widgets.c
     client/ui/fao_menu.c
+    client/svg/svg.c
     "${SOL_DIR}/gpu/sol_gpu.c"
 )
 
