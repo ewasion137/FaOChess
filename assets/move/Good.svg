@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="480.00006"
+   height="480.00003"
+   viewBox="0 0 480.00006 480.00003"
+   version="1.1"
+   id="svg1"
+   inkscape:export-filename="Best.svg"
+   inkscape:export-xdpi="96"
+   inkscape:export-ydpi="96"
+   sodipodi:docname="Good.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:document-units="px"
+     inkscape:zoom="0.80957031"
+     inkscape:cx="127.22799"
+     inkscape:cy="284.71894"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="1912"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1">
+    <inkscape:page
+       x="0"
+       y="0"
+       width="480.00006"
+       height="480.00003"
+       id="page1"
+       margin="0"
+       bleed="0" />
+  </sodipodi:namedview>
+  <defs
+     id="defs1">
+    <linearGradient
+       id="linearGradient2"
+       inkscape:collect="always">
+      <stop
+         style="stop-color:#008400;stop-opacity:1;"
+         offset="0"
+         id="stop2" />
+      <stop
+         style="stop-color:#005a05;stop-opacity:1;"
+         offset="1"
+         id="stop3" />
+    </linearGradient>
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#linearGradient2"
+       id="linearGradient3"
+       x1="116.11098"
+       y1="139.58022"
+       x2="376.74307"
+       y2="392.80096"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="matrix(1.0180264,0,0,0.96860766,-4.6147748,8.0364352)" />
+  </defs>
+  <g
+     inkscape:label="Слой 1"
+     inkscape:groupmode="layer"
+     id="layer1"
+     transform="translate(-15.999968,-15.999983)">
+    <ellipse
+       style="display:inline;fill:#ffffff;stroke-width:8.84409;stroke-linecap:square;paint-order:fill markers stroke"
+       id="path1"
+       cx="230.98672"
+       cy="229.75151"
+       rx="140.81544"
+       ry="172.93124" />
+    <ellipse
+       style="fill:url(#linearGradient3);fill-opacity:1;stroke:#007d00;stroke-width:11.797;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+       id="path2"
+       cx="256"
+       cy="256"
+       rx="234.10153"
+       ry="234.10152" />
+    <g
+       id="g2"
+       transform="matrix(0.99526401,0,0,0.99526401,-104.42171,10.450367)"
+       style="display:inline">
+      <path
+         d="m 198.31024,264.74795 26.717,-27.42629 90.55407,88.89903 187.2554,-186.30967 27.66273,27.18986 -214.91813,214.44527 z"
+         id="text2-6"
+         style="font-size:484.216px;font-family:'Inter 24pt';-inkscape-font-specification:'Inter 24pt';fill:#ffffff;stroke:#000000;stroke-width:22.3044;stroke-linecap:square;paint-order:fill markers stroke"
+         aria-label="✓" />
+      <path
+         d="m 193.55851,258.54324 26.62938,-27.33635 90.25709,88.60748 186.64129,-185.69866 27.57201,27.10069 -214.2133,213.74199 z"
+         id="text2"
+         style="font-size:482.628px;font-family:'Inter 24pt';-inkscape-font-specification:'Inter 24pt';fill:#ffffff;stroke:#ffffff;stroke-width:22.2313;stroke-linecap:square;paint-order:fill markers stroke"
+         aria-label="✓" />
+    </g>
+  </g>
+</svg>

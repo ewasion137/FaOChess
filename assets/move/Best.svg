@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="480.00006"
+   height="480.00003"
+   viewBox="0 0 480.00006 480.00003"
+   version="1.1"
+   id="svg1"
+   inkscape:export-filename="Great.svg"
+   inkscape:export-xdpi="96"
+   inkscape:export-ydpi="96"
+   sodipodi:docname="Best.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:document-units="px"
+     inkscape:zoom="0.80957031"
+     inkscape:cx="127.22799"
+     inkscape:cy="284.71894"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="1912"
+     inkscape:window-y="-8"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1">
+    <inkscape:page
+       x="0"
+       y="0"
+       width="480.00006"
+       height="480.00003"
+       id="page1"
+       margin="0"
+       bleed="0" />
+  </sodipodi:namedview>
+  <defs
+     id="defs1">
+    <linearGradient
+       id="linearGradient2"
+       inkscape:collect="always">
+      <stop
+         style="stop-color:#00fc00;stop-opacity:1;"
+         offset="0"
+         id="stop2" />
+      <stop
+         style="stop-color:#00ae05;stop-opacity:1;"
+         offset="1"
+         id="stop3" />
+    </linearGradient>
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#linearGradient2"
+       id="linearGradient3"
+       x1="116.11098"
+       y1="139.58022"
+       x2="376.74307"
+       y2="392.80096"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="matrix(1.0180264,0,0,0.96860766,-4.6147748,8.0364352)" />
+  </defs>
+  <g
+     inkscape:label="Слой 1"
+     inkscape:groupmode="layer"
+     id="layer1"
+     transform="translate(-15.999968,-15.999983)">
+    <ellipse
+       style="display:inline;fill:#ffffff;stroke-width:8.84409;stroke-linecap:square;paint-order:fill markers stroke"
+       id="path1"
+       cx="230.98672"
+       cy="229.75151"
+       rx="140.81544"
+       ry="172.93124" />
+    <ellipse
+       style="fill:url(#linearGradient3);fill-opacity:1;stroke:#00ee00;stroke-width:11.797;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+       id="path2"
+       cx="256"
+       cy="256"
+       rx="234.10153"
+       ry="234.10152" />
+    <g
+       id="g2"
+       transform="translate(55.283009,2.8046402)"
+       style="display:none">
+      <text
+         xml:space="preserve"
+         style="font-size:484.216px;font-family:'JetBrainsMono Nerd Font Propo';-inkscape-font-specification:'JetBrainsMono Nerd Font Propo';writing-mode:lr-tb;direction:ltr;display:inline;fill:#ffffff;fill-opacity:1;stroke:#000000;stroke-width:22.3044;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+         x="150.07779"
+         y="423.3949"
+         id="text2-6"><tspan
+           sodipodi:role="line"
+           id="tspan2-1"
+           x="150.07779"
+           y="423.3949"
+           style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-family:'MS UI Gothic';-inkscape-font-specification:'MS UI Gothic';stroke:#000000;stroke-width:22.3044;stroke-opacity:1">!</tspan></text>
+      <text
+         xml:space="preserve"
+         style="font-size:482.628px;font-family:'JetBrainsMono Nerd Font Propo';-inkscape-font-specification:'JetBrainsMono Nerd Font Propo';writing-mode:lr-tb;direction:ltr;display:inline;fill:#ffffff;fill-opacity:1;stroke:#ffffff;stroke-width:22.2313;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+         x="145.48424"
+         y="416.66989"
+         id="text2"><tspan
+           sodipodi:role="line"
+           id="tspan2"
+           x="145.48424"
+           y="416.66989"
+           style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-family:'MS UI Gothic';-inkscape-font-specification:'MS UI Gothic';stroke-width:22.2313">!</tspan></text>
+    </g>
+    <g
+       id="g1"
+       transform="translate(-4.9408929,-4.9408924)">
+      <path
+         sodipodi:type="star"
+         style="fill:#000000;fill-opacity:1;stroke:#000000;stroke-width:8.84409;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+         id="path3"
+         inkscape:flatsided="false"
+         sodipodi:sides="5"
+         sodipodi:cx="256.92642"
+         sodipodi:cy="244.57419"
+         sodipodi:r1="245.11322"
+         sodipodi:r2="101.54676"
+         sodipodi:arg1="0.9464461"
+         sodipodi:arg2="1.5747646"
+         inkscape:rounded="0"
+         inkscape:randomized="0"
+         d="M 400.21231,443.44512 256.52346,346.12015 112.0667,442.30166 160.22595,275.57037 24.112307,167.90556 197.56521,162.18492 257.8991,-0.53710203 316.93965,162.65864 490.34169,169.75571 353.37785,276.33686 Z"
+         inkscape:transform-center-x="-0.22954067"
+         inkscape:transform-center-y="-17.656297"
+         transform="matrix(0.76367461,0,0,0.76367461,69.432017,97.689163)" />
+      <path
+         sodipodi:type="star"
+         style="display:inline;fill:#ffffff;fill-opacity:1;stroke:#006100;stroke-width:8.84409;stroke-linecap:square;stroke-opacity:1;paint-order:fill markers stroke"
+         id="path3-8"
+         inkscape:flatsided="false"
+         sodipodi:sides="5"
+         sodipodi:cx="256.92642"
+         sodipodi:cy="244.57419"
+         sodipodi:r1="245.11322"
+         sodipodi:r2="101.54676"
+         sodipodi:arg1="0.9464461"
+         sodipodi:arg2="1.5747646"
+         inkscape:rounded="0"
+         inkscape:randomized="0"
+         d="M 400.21231,443.44512 256.52346,346.12015 112.0667,442.30166 160.22595,275.57037 24.112307,167.90556 197.56521,162.18492 257.8991,-0.53710203 316.93965,162.65864 490.34169,169.75571 353.37785,276.33686 Z"
+         inkscape:transform-center-x="-0.22954067"
+         inkscape:transform-center-y="-17.656297"
+         transform="matrix(0.76367461,0,0,0.76367461,59.550232,87.807378)" />
+    </g>
+  </g>
+</svg>
