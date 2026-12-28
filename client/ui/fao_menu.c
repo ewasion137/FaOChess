@@ -11,9 +11,48 @@
 #include "ui/fao_widgets.h"
 
 static const char *const k_side_labels[3] = {"White", "Random", "Black"};
-static const char *const k_level_labels[5] = {
-    "Starter\n~600", "Amateur\n~1000", "Medium\n~1400", "Professional\n~1900",
-    "Maximum\nMAX"};
+static const char *fao_elo_tier(int32_t elo) {
+    if (elo >= 4000)
+        return "MAX";
+    if (elo >= 3200)
+        return "Superhuman";
+    if (elo >= 2500)
+        return "Grandmaster";
+    if (elo >= 2000)
+        return "Master";
+    if (elo >= 1600)
+        return "Strong";
+    if (elo >= 1200)
+        return "Club";
+    if (elo >= 800)
+        return "Casual";
+    if (elo >= 400)
+        return "Starter";
+    return "Total Beginner";
+}
+
+static sol_color_t fao_elo_color(int32_t elo) {
+    int32_t t = fao_clamp_i32(((elo - 100) * 255) / 3900, 0, 255);
+    if (t < 128) {
+        return sol_color_lerp(SOL_RGB(88, 178, 138), FAO_ACCENT,
+                              (uint8_t)(t * 2));
+    }
+    if (t < 200) {
+        return sol_color_lerp(FAO_ACCENT, FAO_VIOLET,
+                              (uint8_t)(((t - 128) * 255) / 72));
+    }
+    return sol_color_lerp(FAO_VIOLET, SOL_RGB(235, 78, 92),
+                          (uint8_t)(((t - 200) * 255) / 55));
+}
+
+static void fao_update_elo_from_mouse(fao_app_t *app, int32_t mx) {
+    sol_rect_t sr = app->elo_slider_rect;
+    int32_t rel = fao_clamp_i32(mx - sr.x, 0, sr.w);
+    int32_t raw = 100 + (int32_t)(((int64_t)rel * 3900 + sr.w / 2) /
+                                  (sr.w > 0 ? sr.w : 1));
+    int32_t snapped = ((raw + 25) / 50) * 50;
+    app->bot_cfg.elo = fao_clamp_i32(snapped, 100, 4000);
+}
 static const char *const k_time_labels[5] = {"No clock", "1+0", "3+2", "5+0",
                                              "10+0"};
 
@@ -27,7 +66,8 @@ void fao_menu_init(fao_app_t *app) {
     int i;
 
     app->cards[0].title = "Play with computer";
-    app->cards[0].subtitle = "Against PC (Stockfish) • Selecting difficulty and time";
+    app->cards[0].subtitle =
+        "Against PC (Stockfish) • Selecting difficulty and time";
     app->cards[0].locked = false;
     app->cards[0].primary = true;
 
@@ -39,8 +79,7 @@ void fao_menu_init(fao_app_t *app) {
 
     app->cards[2].title = "Online match";
     app->cards[2].subtitle = "Your own ELO rating • opponent matching";
-    app->cards[2].lock_reason =
-        "«Online match» - soon (Needed server)";
+    app->cards[2].lock_reason = "«Online match» - soon (Needed server)";
     app->cards[2].locked = true;
 
     app->cards[3].title = "Match analysis";
@@ -64,21 +103,29 @@ void fao_menu_init(fao_app_t *app) {
     sol_spring_init(&app->toast_sp, 0, 260, 22);
 
     app->bot_cfg.side = FAO_SIDE_WHITE;
-    app->bot_cfg.level_idx = 2; /* Клубный ~1400 */
-    app->bot_cfg.time_idx = 3;  /* 5+0 */
+    app->bot_cfg.elo = 1000;
+    app->elo_dragging = false;
+    app->bot_cfg.time_idx = 3; /* 5+0 */
+
+    fao_archive_load(app);
 }
 
 static void fao_menu_layout(fao_app_t *app) {
     int32_t w = app->win_w;
     int32_t h = app->win_h;
-    int32_t content_w = fao_clamp_i32(w - 80, 520, 860);
+    int32_t content_w = fao_clamp_i32(w - 96, 620, 1020);
     int32_t cx = w / 2;
     int32_t start_x = cx - content_w / 2;
     int32_t gap = 18;
     int32_t card_w = (content_w - gap) / 2;
-    int32_t card_h = fao_clamp_i32((h - 320) / 2, 118, 152);
-    int32_t grid_y = h / 2 - card_h - gap / 2 + 24;
-    int32_t bot_y = grid_y + card_h * 2 + gap + 22;
+    int32_t card_h = fao_clamp_i32((h - 460) / 2, 100, 128);
+    int32_t header_h = 112;
+    int32_t archive_h = fao_clamp_i32(h - header_h - card_h * 2 - gap - 150, 140, 224);
+    int32_t total_h = header_h + card_h * 2 + gap + 18 + archive_h + 18 + 44;
+    int32_t top_y = fao_clamp_i32((h - total_h) / 2 - 6, 18, 90);
+    int32_t grid_y = top_y + header_h;
+    int32_t arch_y = grid_y + card_h * 2 + gap + 18;
+    int32_t bot_y = arch_y + archive_h + 18;
 
     app->cards[0].rect = SOL_RECT(start_x, grid_y, card_w, card_h);
     app->cards[1].rect =
@@ -87,6 +134,8 @@ static void fao_menu_layout(fao_app_t *app) {
         SOL_RECT(start_x, grid_y + card_h + gap, card_w, card_h);
     app->cards[3].rect =
         SOL_RECT(start_x + card_w + gap, grid_y + card_h + gap, card_w, card_h);
+
+    app->archive_rect = SOL_RECT(start_x, arch_y, content_w, archive_h);
 
     app->btn_settings_rect = SOL_RECT(start_x, bot_y, 160, 44);
     app->btn_quit_rect = SOL_RECT(start_x + content_w - 130, bot_y, 130, 44);
@@ -99,7 +148,6 @@ static void fao_menu_layout(fao_app_t *app) {
         int32_t inner_x = mx + 28;
         int32_t inner_w = mw - 56;
         int32_t side_w = (inner_w - 20) / 3;
-        int32_t lvl_w = (inner_w - 32) / 5;
         int32_t tm_w = (inner_w - 32) / 5;
         int i;
 
@@ -107,9 +155,9 @@ static void fao_menu_layout(fao_app_t *app) {
             app->side_rects[i] =
                 SOL_RECT(inner_x + i * (side_w + 10), my + 104, side_w, 44);
         }
+        app->elo_slider_rect =
+            SOL_RECT(inner_x + 4, my + 206, inner_w - 8, 28);
         for (i = 0; i < 5; ++i) {
-            app->level_rects[i] =
-                SOL_RECT(inner_x + i * (lvl_w + 8), my + 194, lvl_w, 56);
             app->time_rects[i] =
                 SOL_RECT(inner_x + i * (tm_w + 8), my + 294, tm_w, 42);
         }
@@ -178,6 +226,7 @@ void fao_menu_update(fao_app_t *app) {
     } else if (app->screen == FAO_SCREEN_BOT_SETUP) {
         bool hov_back = sol_rect_contains_point(app->btn_back_rect, mx, my);
         bool hov_start = sol_rect_contains_point(app->btn_start_rect, mx, my);
+        sol_rect_t hit_bar = sol_rect_inset(app->elo_slider_rect, -10, -14);
 
         sol_spring_retarget(&app->modal_sp, SOL_ANIM_FX16_ONE);
         sol_spring_retarget(&app->btn_back_sp,
@@ -185,25 +234,36 @@ void fao_menu_update(fao_app_t *app) {
         sol_spring_retarget(&app->btn_start_sp,
                             hov_start ? SOL_ANIM_FX16_ONE : 0);
 
+        if (app->mouse_pressed && sol_rect_contains_point(hit_bar, mx, my)) {
+            app->elo_dragging = true;
+            fao_update_elo_from_mouse(app, mx);
+        }
+        if (app->elo_dragging && app->mouse_down) {
+            fao_update_elo_from_mouse(app, mx);
+        }
+        if (!app->mouse_down) {
+            app->elo_dragging = false;
+        }
+
         if (app->mouse_released) {
-            for (i = 0; i < 3; ++i) {
-                if (sol_rect_contains_point(app->side_rects[i], mx, my)) {
-                    app->bot_cfg.side = (fao_side_choice_t)i;
+            if (!app->elo_dragging) {
+                for (i = 0; i < 3; ++i) {
+                    if (sol_rect_contains_point(app->side_rects[i], mx, my)) {
+                        app->bot_cfg.side = (fao_side_choice_t)i;
+                    }
+                }
+                for (i = 0; i < 5; ++i) {
+                    if (sol_rect_contains_point(app->time_rects[i], mx, my)) {
+                        app->bot_cfg.time_idx = i;
+                    }
+                }
+                if (hov_back) {
+                    app->screen = FAO_SCREEN_MENU;
+                } else if (hov_start) {
+                    app->screen = FAO_SCREEN_GAME_PLACEHOLDER;
                 }
             }
-            for (i = 0; i < 5; ++i) {
-                if (sol_rect_contains_point(app->level_rects[i], mx, my)) {
-                    app->bot_cfg.level_idx = i;
-                }
-                if (sol_rect_contains_point(app->time_rects[i], mx, my)) {
-                    app->bot_cfg.time_idx = i;
-                }
-            }
-            if (hov_back) {
-                app->screen = FAO_SCREEN_MENU;
-            } else if (hov_start) {
-                app->screen = FAO_SCREEN_GAME_PLACEHOLDER;
-            }
+            app->elo_dragging = false;
         }
     } else if (app->screen == FAO_SCREEN_GAME_PLACEHOLDER) {
         bool hov = sol_rect_contains_point(app->game_back_rect, mx, my);
@@ -324,16 +384,96 @@ static void fao_render_card(fao_app_t *app, sol_cmd_list_t *cmds, int idx) {
     }
 }
 
+static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
+    sol_font_t *f_bold = fao_bold_font(app);
+    sol_font_t *f_ui = fao_ui_font(app);
+    sol_font_t *f_mono = fao_mono_font(app);
+    sol_rect_t ar = app->archive_rect;
+    int32_t row_h = 26;
+    int32_t body_y = ar.y + 42;
+    int max_rows;
+    int i;
+
+    sol_cmd_fill_rounded_rect_ex(cmds, ar, SOL_CORNERS(16, 16, 16, 16),
+                                 SOL_ARGB(200, 20, 25, 38));
+    sol_cmd_draw_rounded_rect(cmds, ar, 16, 1, FAO_BORDER);
+
+    fao_draw_text(cmds, f_bold, SOL_RECT(ar.x + 18, ar.y + 10, 240, 24),
+                  "Match archive", 15, FAO_TEXT, SOL_ALIGN_LEFT,
+                  SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+    fao_draw_text(cmds, f_mono,
+                  SOL_RECT(ar.x + ar.w - 180, ar.y + 10, 162, 24),
+                  "Local save", 11, FAO_TEXT_MUTED, SOL_ALIGN_RIGHT,
+                  SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+
+    sol_cmd_fill_rect(cmds, SOL_RECT(ar.x + 18, ar.y + 38, ar.w - 36, 1),
+                      SOL_ARGB(42, 255, 255, 255));
+
+    if (app->archive_count == 0) {
+        fao_draw_text(cmds, f_ui,
+                      SOL_RECT(ar.x + 18, body_y, ar.w - 36, ar.h - 50),
+                      "No saved games yet. Finished games are saved locally.",
+                      13, FAO_TEXT_MUTED, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
+        return;
+    }
+
+    max_rows = (ar.h - 52) / row_h;
+    if (max_rows < 1) {
+        max_rows = 1;
+    }
+    sol_cmd_set_clip(cmds, SOL_RECT(ar.x, body_y, ar.w, ar.h - 46));
+    for (i = 0; i < app->archive_count && i < max_rows; ++i) {
+        const fao_archive_entry_t *e = &app->archive[i];
+        int32_t ry = body_y + i * row_h;
+        char mbuf[24];
+        const char *side_lbl = (e->side == 'B') ? "Black" : "White";
+        sol_color_t res_col = FAO_TEXT_MUTED;
+
+        if ((i & 1) == 0) {
+            sol_cmd_fill_rounded_rect_ex(
+                cmds, SOL_RECT(ar.x + 12, ry + 1, ar.w - 24, row_h - 2),
+                SOL_CORNERS(6, 6, 6, 6), SOL_ARGB(24, 255, 255, 255));
+        }
+
+        if (e->result[0] == 'W') {
+            res_col = SOL_RGB(118, 214, 148);
+        } else if (e->result[0] == 'L') {
+            res_col = SOL_RGB(235, 108, 114);
+        }
+
+        fao_draw_text(cmds, f_mono, SOL_RECT(ar.x + 22, ry, 145, row_h),
+                      e->date, 12, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_ui, SOL_RECT(ar.x + 174, ry, 180, row_h),
+                      e->opponent, 13, FAO_TEXT, SOL_ALIGN_LEFT,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_mono, SOL_RECT(ar.x + 360, ry, 72, row_h),
+                      side_lbl, 12, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        snprintf(mbuf, sizeof(mbuf), "%d moves", (int)e->moves);
+        fao_draw_text(cmds, f_mono,
+                      SOL_RECT(ar.x + ar.w - 210, ry, 92, row_h), mbuf, 12,
+                      FAO_TEXT_MUTED, SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_bold,
+                      SOL_RECT(ar.x + ar.w - 108, ry, 86, row_h), e->result, 13,
+                      res_col, SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
+    }
+    sol_cmd_set_clip(cmds, SOL_RECT(0, 0, app->win_w, app->win_h));
+}
+
 static void fao_render_main_menu(fao_app_t *app, sol_cmd_list_t *cmds) {
     sol_font_t *f_bold = fao_bold_font(app);
     sol_font_t *f_ui = fao_ui_font(app);
     sol_font_t *f_mono = fao_mono_font(app);
-    int32_t hero_y = app->cards[0].rect.y - 122;
+    int32_t hero_y = app->cards[0].rect.y - 108;
     int i;
 
     if (f_bold != NULL) {
         sol_text_style_t ts = sol_text_style_default(SOL_COLOR_WHITE);
-        ts.px_height = 60;
+        ts.px_height = 56;
         ts.gradient_stops = k_title_grad;
         ts.gradient_stop_count = sizeof(k_title_grad) / sizeof(k_title_grad[0]);
         ts.gradient_offset =
@@ -341,12 +481,12 @@ static void fao_render_main_menu(fao_app_t *app, sol_cmd_list_t *cmds) {
         ts.shadow_color = SOL_ARGB(150, 0, 0, 0);
         ts.shadow_x = 0;
         ts.shadow_y = 4;
-        sol_text_record_box(cmds, f_bold, SOL_RECT(0, hero_y, app->win_w, 72),
+        sol_text_record_box(cmds, f_bold, SOL_RECT(0, hero_y, app->win_w, 66),
                             "FaOChess", (size_t)-1, &ts, SOL_ALIGN_CENTER,
                             SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
     }
 
-    fao_draw_text(cmds, f_ui, SOL_RECT(0, hero_y + 72, app->win_w, 28),
+    fao_draw_text(cmds, f_ui, SOL_RECT(0, hero_y + 66, app->win_w, 26),
                   "Local Stockfish  •  Own Elo  •  SolsticeSFG GPU", 15,
                   FAO_TEXT_MUTED, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE,
                   SOL_WRAP_NONE);
@@ -355,9 +495,10 @@ static void fao_render_main_menu(fao_app_t *app, sol_cmd_list_t *cmds) {
         fao_render_card(app, cmds, i);
     }
 
-    fao_render_small_btn(cmds, f_ui, app->btn_settings_rect,
-                         "Settings (Soon)", app->btn_settings_sp.value_fp16,
-                         false, true);
+    fao_render_archive_panel(app, cmds);
+
+    fao_render_small_btn(cmds, f_ui, app->btn_settings_rect, "Settings (Soon)",
+                         app->btn_settings_sp.value_fp16, false, true);
     fao_render_small_btn(cmds, f_ui, app->btn_quit_rect, "Exit",
                          app->btn_quit_sp.value_fp16, false, false);
 
@@ -415,23 +556,69 @@ static void fao_render_bot_setup(fao_app_t *app, sol_cmd_list_t *cmds) {
                       SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
     }
 
-    fao_draw_text(cmds, f_ui, SOL_RECT(mx + 28, my + 164, mw - 56, 24),
-                  "Bot difficulty", 14, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
-                  SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
-    for (i = 0; i < 5; ++i) {
-        sol_rect_t lr = app->level_rects[i];
-        bool sel = (app->bot_cfg.level_idx == i);
-        bool hov = sol_rect_contains_point(lr, app->mouse_x, app->mouse_y);
-        lr.y += fao_sp_lerp(28, 0, m_sp);
-        sol_cmd_fill_rounded_rect_ex(cmds, lr, SOL_CORNERS(12, 12, 12, 12),
-                                     sel ? FAO_VIOLET
-                                         : (hov ? SOL_ARGB(210, 42, 50, 72)
-                                                : SOL_ARGB(180, 28, 33, 48)));
-        sol_cmd_draw_rounded_rect(cmds, lr, 12, 1,
-                                  sel ? SOL_COLOR_WHITE : FAO_BORDER);
-        fao_draw_text(cmds, sel ? f_bold : f_ui, lr, k_level_labels[i], 13,
-                      sel ? SOL_COLOR_WHITE : FAO_TEXT, SOL_ALIGN_CENTER,
+    {
+        char elo_buf[64];
+        sol_rect_t sr = app->elo_slider_rect;
+        int32_t dy = fao_sp_lerp(28, 0, m_sp);
+        sol_color_t ecol = fao_elo_color(app->bot_cfg.elo);
+        int32_t track_y;
+        int32_t fill_w;
+        int32_t knob_x;
+        bool hov_s = app->elo_dragging ||
+                     sol_rect_contains_point(sol_rect_inset(sr, -10, -14),
+                                             app->mouse_x, app->mouse_y);
+        static const int32_t k_ticks[5] = {100, 1000, 2000, 3000, 4000};
+        int ti;
+
+        sr.y += dy;
+        track_y = sr.y + sr.h / 2 - 4;
+        fill_w = (int32_t)(((int64_t)(app->bot_cfg.elo - 100) * sr.w) / 3900);
+        knob_x = sr.x + fill_w;
+
+        fao_draw_text(cmds, f_ui, SOL_RECT(mx + 28, my + 164 + dy, mw - 56, 24),
+                      "Bot strength (Elo)", 14, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
                       SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+
+        snprintf(elo_buf, sizeof(elo_buf), "%d  (%s)", app->bot_cfg.elo,
+                 fao_elo_tier(app->bot_cfg.elo));
+        fao_draw_text(cmds, f_bold,
+                      SOL_RECT(mx + 28, my + 164 + dy, mw - 56, 24), elo_buf,
+                      15, ecol, SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
+
+        /* Track & active fill */
+        sol_cmd_fill_rounded_rect_ex(cmds, SOL_RECT(sr.x, track_y, sr.w, 8),
+                                     SOL_CORNERS(4, 4, 4, 4),
+                                     SOL_RGB(20, 24, 36));
+        if (fill_w > 0) {
+            sol_cmd_fill_rounded_rect_ex(cmds,
+                                         SOL_RECT(sr.x, track_y, fill_w, 8),
+                                         SOL_CORNERS(4, 4, 4, 4), ecol);
+        }
+        sol_cmd_draw_rounded_rect(cmds, SOL_RECT(sr.x, track_y, sr.w, 8), 4, 1,
+                                  SOL_ARGB(45, 255, 255, 255));
+
+        /* Knob */
+        sol_cmd_fill_circle(cmds, knob_x, track_y + 4, hov_s ? 14 : 11,
+                            sol_color_with_alpha(ecol, 90u));
+        sol_cmd_fill_circle(cmds, knob_x, track_y + 4, hov_s ? 10 : 8,
+                            SOL_COLOR_WHITE);
+        sol_cmd_draw_circle(cmds, knob_x, track_y + 4, hov_s ? 10 : 8, 2, ecol);
+
+        /* Tick labels */
+        for (ti = 0; ti < 5; ++ti) {
+            char tbuf[8];
+            int32_t tx =
+                sr.x + (int32_t)(((int64_t)(k_ticks[ti] - 100) * sr.w) / 3900);
+            snprintf(tbuf, sizeof(tbuf), "%d", k_ticks[ti]);
+            fao_draw_text(
+                cmds, fao_mono_font(app),
+                SOL_RECT(tx - 24, track_y + 16, 48, 16), tbuf, 11,
+                SOL_ARGB(145, 148, 160, 188),
+                (ti == 0) ? SOL_ALIGN_LEFT
+                          : ((ti == 4) ? SOL_ALIGN_RIGHT : SOL_ALIGN_CENTER),
+                SOL_VALIGN_TOP, SOL_WRAP_NONE);
+        }
     }
 
     fao_draw_text(cmds, f_ui, SOL_RECT(mx + 28, my + 264, mw - 56, 24),
@@ -478,8 +665,8 @@ static void fao_render_game_placeholder(fao_app_t *app, sol_cmd_list_t *cmds) {
                   "Soon: svg.c + board + bitboards", 24, FAO_TEXT,
                   SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
 
-    snprintf(info, sizeof(info), "Selected: %s  •  Level %d  •  %s",
-             k_side_labels[(int)app->bot_cfg.side], app->bot_cfg.level_idx + 1,
+    snprintf(info, sizeof(info), "Selected: %s - Elo %d - %s",
+             k_side_labels[(int)app->bot_cfg.side], app->bot_cfg.elo,
              k_time_labels[app->bot_cfg.time_idx]);
     fao_draw_text(cmds, f_ui, SOL_RECT(0, app->win_h / 2 + 8, app->win_w, 30),
                   info, 16, FAO_TEXT_MUTED, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE,

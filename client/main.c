@@ -128,19 +128,25 @@ int main(void) {
                 app.mouse_y = ev.y;
                 break;
             case SOL_EVENT_MOUSE_DOWN:
+                app.mouse_x = ev.x;
+                app.mouse_y = ev.y;
                 if (ev.button == SOL_MOUSE_LEFT) {
-                    app.mouse_x = ev.x;
-                    app.mouse_y = ev.y;
                     app.mouse_down = true;
                     app.mouse_pressed = true;
+                } else if (ev.button == SOL_MOUSE_RIGHT) {
+                    app.rmouse_down = true;
+                    app.rmouse_pressed = true;
                 }
                 break;
             case SOL_EVENT_MOUSE_UP:
+                app.mouse_x = ev.x;
+                app.mouse_y = ev.y;
                 if (ev.button == SOL_MOUSE_LEFT) {
-                    app.mouse_x = ev.x;
-                    app.mouse_y = ev.y;
                     app.mouse_down = false;
                     app.mouse_released = true;
+                } else if (ev.button == SOL_MOUSE_RIGHT) {
+                    app.rmouse_down = false;
+                    app.rmouse_released = true;
                 }
                 break;
             case SOL_EVENT_KEY_DOWN:
@@ -182,12 +188,17 @@ int main(void) {
                 app.screen = FAO_SCREEN_MENU;
             }
         } else {
+            if (game.initialized) {
+                fao_game_shutdown(&game);
+            }
             fao_menu_update(&app);
         }
         prev_screen = app.screen;
 
         app.mouse_pressed = false;
         app.mouse_released = false;
+        app.rmouse_pressed = false;
+        app.rmouse_released = false;
 
         sol_cmd_list_reset(&cmds);
         fao_render_background(&app, &cmds);
@@ -196,6 +207,7 @@ int main(void) {
         } else {
             fao_menu_render(&app, &cmds);
         }
+
         fao_render_toast(&app, &cmds);
 
         if (gpu != NULL && sol_gpu_exec(gpu, &cmds, app.win_w, app.win_h)) {
@@ -210,6 +222,7 @@ int main(void) {
         }
     }
 
+    fao_game_shutdown(&game);
     fao_pieces_destroy(&pieces);
     fao_app_destroy(&app);
     sol_cmd_list_destroy(&cmds);

@@ -4,9 +4,14 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #include "ui/fao_theme.h"
 #include "ui/fao_widgets.h"
+
+#define FAO_ARCHIVE_FILE "faochess_archive.txt"
 
 void fao_show_toast(fao_app_t *app, const char *msg) {
     snprintf(app->toast_text, sizeof(app->toast_text), "%s", msg);
@@ -100,4 +105,120 @@ void fao_render_toast(fao_app_t *app, sol_cmd_list_t *cmds) {
     fao_draw_text(cmds, f_ui, tr, app->toast_text, 14,
                   SOL_ARGB(alpha, 238, 242, 252), SOL_ALIGN_CENTER,
                   SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+}
+
+static bool fao_parse_archive_line(const char *line, fao_archive_entry_t *out) {
+    char buf[FAO_MAX_UCI_STR + 160];
+    char *p;
+    char *fields[6];
+    int count = 0;
+
+    memset(out, 0, sizeof(*out));
+    snprintf(buf, sizeof(buf), "%s", line);
+    p = buf;
+    fields[count++] = p;
+    while (*p != '\0' && count < 6) {
+        if (*p == '|') {
+            *p = '\0';
+            fields[count++] = p + 1;
+        } else if (*p == '\r' || *p == '\n') {
+            *p = '\0';
+            break;
+        }
+        p++;
+    }
+    while (*p != '\0') {
+        if (*p == '\r' || *p == '\n') {
+            *p = '\0';
+            break;
+        }
+        p++;
+    }
+    if (count < 5) {
+        return false;
+    }
+
+    snprintf(out->date, sizeof(out->date), "%s", fields[0]);
+    snprintf(out->opponent, sizeof(out->opponent), "%s", fields[1]);
+    out->side = (fields[2][0] == 'B') ? 'B' : 'W';
+    snprintf(out->result, sizeof(out->result), "%s", fields[3]);
+    out->moves = (int32_t)atoi(fields[4]);
+    if (count >= 6) {
+        snprintf(out->moves_uci, sizeof(out->moves_uci), "%s", fields[5]);
+    }
+    return true;
+}
+
+void fao_archive_load(fao_app_t *app) {
+    FILE *fp;
+    char line[FAO_MAX_UCI_STR + 160];
+    fao_archive_entry_t tmp[FAO_MAX_ARCHIVE];
+    int n = 0;
+    int i;
+
+    app->archive_count = 0;
+    fp = fopen(FAO_ARCHIVE_FILE, "r");
+    if (fp == NULL) {
+        return;
+    }
+
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        fao_archive_entry_t e;
+        if (!fao_parse_archive_line(line, &e)) {
+            continue;
+        }
+        if (n < FAO_MAX_ARCHIVE) {
+            tmp[n++] = e;
+        } else {
+            memmove(tmp, tmp + 1, sizeof(tmp[0]) * (FAO_MAX_ARCHIVE - 1));
+            tmp[FAO_MAX_ARCHIVE - 1] = e;
+        }
+    }
+    fclose(fp);
+
+    /* Store newest first */
+    for (i = 0; i < n; ++i) {
+        app->archive[i] = tmp[n - 1 - i];
+    }
+    app->archive_count = n;
+}
+
+void fao_archive_append(fao_app_t *app, const char *opponent, char side,
+                        const char *result, int32_t moves,
+                        const char *moves_uci) {
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    fao_archive_entry_t e;
+    FILE *fp;
+
+    memset(&e, 0, sizeof(e));
+    if (lt != NULL) {
+        strftime(e.date, sizeof(e.date), "%Y-%m-%d %H:%M", lt);
+    } else {
+        snprintf(e.date, sizeof(e.date), "Unknown");
+    }
+    snprintf(e.opponent, sizeof(e.opponent), "%s", opponent);
+    e.side = (side == 'B') ? 'B' : 'W';
+    snprintf(e.result, sizeof(e.result), "%s", result);
+    e.moves = moves;
+    if (moves_uci != NULL) {
+        snprintf(e.moves_uci, sizeof(e.moves_uci), "%s", moves_uci);
+    }
+
+    if (app->archive_count < FAO_MAX_ARCHIVE) {
+        memmove(app->archive + 1, app->archive,
+                sizeof(app->archive[0]) * (size_t)app->archive_count);
+        app->archive_count++;
+    } else {
+        memmove(app->archive + 1, app->archive,
+                sizeof(app->archive[0]) * (FAO_MAX_ARCHIVE - 1));
+    }
+    app->archive[0] = e;
+
+    fp = fopen(FAO_ARCHIVE_FILE, "a");
+    if (fp != NULL) {
+        fprintf(fp, "%s|%s|%c|%s|%d|%s\n", e.date, e.opponent, e.side, e.result,
+                (int)e.moves, e.moves_uci);
+        fclose(fp);
+    }
 }

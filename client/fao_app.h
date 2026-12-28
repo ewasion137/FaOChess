@@ -13,7 +13,8 @@
 typedef enum fao_screen {
     FAO_SCREEN_MENU = 0,
     FAO_SCREEN_BOT_SETUP,
-    FAO_SCREEN_GAME_PLACEHOLDER
+    FAO_SCREEN_GAME_PLACEHOLDER,
+    FAO_SCREEN_ANALYSIS
 } fao_screen_t;
 
 typedef enum fao_side_choice {
@@ -38,9 +39,21 @@ typedef struct fao_anim_card {
 
 typedef struct fao_bot_cfg {
     fao_side_choice_t side;
-    int32_t level_idx; /* 0..4 */
-    int32_t time_idx;  /* 0..4 */
+    int32_t elo;      /* 100..4000 */
+    int32_t time_idx; /* 0..4 */
 } fao_bot_cfg_t;
+
+#define FAO_MAX_ARCHIVE 64
+#define FAO_MAX_UCI_STR 2048
+
+typedef struct fao_archive_entry {
+    char date[20];
+    char opponent[32];
+    char side;
+    char result[16];
+    int32_t moves;
+    char moves_uci[FAO_MAX_UCI_STR];
+} fao_archive_entry_t;
 
 typedef struct fao_app {
     fao_screen_t screen;
@@ -53,6 +66,13 @@ typedef struct fao_app {
     bool mouse_down;
     bool mouse_pressed;
     bool mouse_released;
+    bool rmouse_down;
+    bool rmouse_pressed;
+    bool rmouse_released;
+    bool key_left;
+    bool key_right;
+    bool key_home;
+    bool key_end;
 
     uint64_t start_ms;
     uint64_t now_ms;
@@ -77,7 +97,8 @@ typedef struct fao_app {
     fao_bot_cfg_t bot_cfg;
     sol_spring_t modal_sp; /* 0..65536 open animation */
     sol_rect_t side_rects[3];
-    sol_rect_t level_rects[5];
+    sol_rect_t elo_slider_rect;
+    bool elo_dragging;
     sol_rect_t time_rects[5];
     sol_rect_t btn_back_rect;
     sol_rect_t btn_start_rect;
@@ -92,6 +113,16 @@ typedef struct fao_app {
     char toast_text[128];
     uint64_t toast_until_ms;
     sol_spring_t toast_sp; /* 0..65536 */
+
+    /* Match archive (local file; server later) */
+    fao_archive_entry_t archive[FAO_MAX_ARCHIVE];
+    int archive_count;
+    sol_rect_t archive_rect;
+
+    /* Pending game handoff for Analysis mode */
+    char analysis_uci[FAO_MAX_UCI_STR];
+    char analysis_title[64];
+    char analysis_side;
 
     /* Backend info */
     char backend_label[96];

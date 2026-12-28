@@ -1,12 +1,54 @@
 /*
- * FaOChess - Built-in alpha-beta chess bot
+ * FaOChess - Built-in alpha-beta chess bot with Elo scaling (100..4000)
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #include "fao_bot.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static uint64_t fao_bot_now_ms(void) {
+    return (uint64_t)GetTickCount64();
+}
+#else
+#include <sys/time.h>
+static uint64_t fao_bot_now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000ull + (uint64_t)(tv.tv_usec / 1000);
+}
+#endif
+
 #define FAO_INF 30000
 #define FAO_MATE 25000
+
+typedef struct fao_search {
+    uint64_t nodes;
+    uint64_t max_nodes;
+    uint64_t deadline_ms;
+    const volatile int *stop_flag;
+    bool aborted;
+} fao_search_t;
+
+static bool fao_search_should_stop(fao_search_t *sr) {
+    sr->nodes++;
+    if (sr->max_nodes > 0u && sr->nodes >= sr->max_nodes) {
+        sr->aborted = true;
+        return true;
+    }
+    if ((sr->nodes & 1023ull) == 0ull) {
+        if (sr->stop_flag != NULL && *sr->stop_flag) {
+            sr->aborted = true;
+            return true;
+        }
+        if (sr->deadline_ms > 0u && fao_bot_now_ms() >= sr->deadline_ms) {
+            sr->aborted = true;
+            return true;
+        }
+    }
+    return false;
+}
 
 static const int k_piece_val[6] = {100, 320, 330, 500, 900, 0};
 
@@ -15,6 +57,19 @@ static const int k_pst_center[64] = {
     0,   5,  10, 15, 15, 10, 5,  0,   0,   5,  15, 22, 22, 15, 5,  0,
     0,   5,  15, 22, 22, 15, 5,  0,   0,   5,  10, 15, 15, 10, 5,  0,
     -5,  0,  5,  5,  5,  5,  0,  -5,  -10, -5, 0,  0,  0,  0,  -5, -10};
+
+static int fao_ctz_bot(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(x);
+#else
+    int c = 0;
+    while ((x & 1ull) == 0ull) {
+        x >>= 1;
+        c++;
+    }
+    return c;
+#endif
+}
 
 static int fao_eval(const fao_board_t *b) {
     int score = 0;
@@ -25,14 +80,7 @@ static int fao_eval(const fao_board_t *b) {
         for (p = 0; p < 6; ++p) {
             uint64_t bb = b->pieces[s][p];
             while (bb != 0ull) {
-                int sq;
-#if defined(__GNUC__) || defined(__clang__)
-                sq = __builtin_ctzll(bb);
-#else
-                sq = 0;
-                while (((bb >> sq) & 1ull) == 0ull)
-                    sq++;
-#endif
+                int sq = fao_ctz_bot(bb);
                 bb &= bb - 1ull;
                 score += sign * k_piece_val[p];
                 if (p == FAO_PAWN) {
@@ -47,8 +95,13 @@ static int fao_eval(const fao_board_t *b) {
     return (b->side == FAO_WHITE) ? score : -score;
 }
 
-static int fao_score_move(const fao_board_t *b, fao_move_t m) {
+static int fao_score_move(const fao_board_t *b, fao_move_t m,
+                          fao_move_t pv_move, bool has_pv) {
     int sc = 0;
+    if (has_pv && m.from == pv_move.from && m.to == pv_move.to &&
+        m.promo == pv_move.promo) {
+        return 100000;
+    }
     if ((m.flags & FAO_FLAG_CAPTURE) != 0u) {
         fao_piece_t cap = FAO_PIECE_NONE;
         fao_piece_t att = FAO_PIECE_NONE;
@@ -65,11 +118,12 @@ static int fao_score_move(const fao_board_t *b, fao_move_t m) {
     return sc;
 }
 
-static void fao_sort_moves(const fao_board_t *b, fao_move_t *moves, int n) {
+static void fao_sort_moves(const fao_board_t *b, fao_move_t *moves, int n,
+                           fao_move_t pv_move, bool has_pv) {
     int scores[256];
     int i;
     for (i = 0; i < n; ++i) {
-        scores[i] = fao_score_move(b, moves[i]);
+        scores[i] = fao_score_move(b, moves[i], pv_move, has_pv);
     }
     for (i = 1; i < n; ++i) {
         fao_move_t km = moves[i];
@@ -85,12 +139,19 @@ static void fao_sort_moves(const fao_board_t *b, fao_move_t *moves, int n) {
     }
 }
 
-static int fao_quiesce(fao_board_t *b, int alpha, int beta, int qdepth) {
-    int stand = fao_eval(b);
+static int fao_quiesce(fao_board_t *b, fao_search_t *sr, int alpha, int beta,
+                       int qdepth) {
+    int stand;
     fao_move_t moves[256];
+    fao_move_t dummy = {0};
     int n;
     int i;
 
+    if (fao_search_should_stop(sr)) {
+        return 0;
+    }
+
+    stand = fao_eval(b);
     if (stand >= beta) {
         return beta;
     }
@@ -102,7 +163,7 @@ static int fao_quiesce(fao_board_t *b, int alpha, int beta, int qdepth) {
     }
 
     n = fao_gen_legal_moves(b, moves, 256);
-    fao_sort_moves(b, moves, n);
+    fao_sort_moves(b, moves, n, dummy, false);
     for (i = 0; i < n; ++i) {
         fao_undo_t u;
         int sc;
@@ -112,8 +173,11 @@ static int fao_quiesce(fao_board_t *b, int alpha, int beta, int qdepth) {
         if (!fao_board_make_move(b, moves[i], &u)) {
             continue;
         }
-        sc = -fao_quiesce(b, -beta, -alpha, qdepth - 1);
+        sc = -fao_quiesce(b, sr, -beta, -alpha, qdepth - 1);
         fao_board_unmake_move(b, moves[i], &u);
+        if (sr->aborted) {
+            return 0;
+        }
         if (sc >= beta) {
             return beta;
         }
@@ -124,17 +188,21 @@ static int fao_quiesce(fao_board_t *b, int alpha, int beta, int qdepth) {
     return alpha;
 }
 
-static int fao_alphabeta(fao_board_t *b, int depth, int ply, int alpha,
-                         int beta) {
+static int fao_alphabeta(fao_board_t *b, fao_search_t *sr, int depth,
+                         int qdepth, int ply, int alpha, int beta) {
     fao_move_t moves[256];
+    fao_move_t dummy = {0};
     int n;
     int i;
 
+    if (fao_search_should_stop(sr)) {
+        return 0;
+    }
     if (b->halfmove >= 100u) {
         return 0;
     }
     if (depth <= 0) {
-        return fao_quiesce(b, alpha, beta, 4);
+        return fao_quiesce(b, sr, alpha, beta, qdepth);
     }
 
     n = fao_gen_legal_moves(b, moves, 256);
@@ -143,15 +211,18 @@ static int fao_alphabeta(fao_board_t *b, int depth, int ply, int alpha,
                                                            : 0;
     }
 
-    fao_sort_moves(b, moves, n);
+    fao_sort_moves(b, moves, n, dummy, false);
     for (i = 0; i < n; ++i) {
         fao_undo_t u;
         int sc;
         if (!fao_board_make_move(b, moves[i], &u)) {
             continue;
         }
-        sc = -fao_alphabeta(b, depth - 1, ply + 1, -beta, -alpha);
+        sc = -fao_alphabeta(b, sr, depth - 1, qdepth, ply + 1, -beta, -alpha);
         fao_board_unmake_move(b, moves[i], &u);
+        if (sr->aborted) {
+            return 0;
+        }
         if (sc >= beta) {
             return beta;
         }
@@ -162,64 +233,184 @@ static int fao_alphabeta(fao_board_t *b, int depth, int ply, int alpha,
     return alpha;
 }
 
-bool fao_bot_pick_move(const fao_board_t *b, int level_idx, uint64_t rng_seed,
+static uint64_t fao_rng_next(uint64_t *seed) {
+    *seed = (*seed) * 6364136223846793005ull + 1442695040888963407ull;
+    return (*seed) >> 33;
+}
+
+bool fao_bot_pick_move(const fao_board_t *b, int elo, uint64_t rng_seed,
                        fao_move_t *out_move) {
+    return fao_bot_pick_move_ex(b, elo, rng_seed, 0u, NULL, out_move);
+}
+
+bool fao_bot_pick_move_ex(const fao_board_t *b, int elo, uint64_t rng_seed,
+                          uint32_t max_ms, const volatile int *stop_flag,
+                          fao_move_t *out_move) {
     fao_move_t moves[256];
     int n = fao_gen_legal_moves(b, moves, 256);
     fao_board_t tmp = *b;
-    int depth;
+    fao_move_t best_move;
+    int max_depth;
     int qdepth;
     int noise_cp;
     int blunder_pct;
-    int best_sc = -FAO_INF;
-    int best_idx = 0;
-    int i;
+    uint64_t node_cap = 0u;
+    uint64_t deadline_ms = (max_ms > 0u) ? (fao_bot_now_ms() + max_ms) : 0u;
+    int d;
+    bool has_best = false;
 
     if (n <= 0 || out_move == NULL) {
         return false;
     }
 
-    rng_seed = rng_seed * 6364136223846793005ull + 1442695040888963407ull;
+    if (elo < 100)
+        elo = 100;
+    if (elo > 4000)
+        elo = 4000;
 
-    if (level_idx <= 0) {
-        /* Beginner (~500-600): no quiescence, frequent random mistakes */
-        depth = 1;
+    if (elo < 400) {
+        /* 100..399: frequent blunders, shallow vision */
+        max_depth = 1;
         qdepth = 0;
-        noise_cp = 260;
-        blunder_pct = 30;
-    } else if (level_idx == 1) {
-        /* Amateur (~900-1000) */
-        depth = 1;
+        noise_cp = 520 - (elo - 100); /* 520..220 */
+        blunder_pct = 65 - ((elo - 100) * 45) / 300;
+    } else if (elo < 800) {
+        /* 400..799: sees mate-in-1, misses tactics */
+        max_depth = 2;
+        qdepth = 0;
+        noise_cp = 210 - ((elo - 400) * 110) / 400; /* 210..100 */
+        blunder_pct = 0;
+    } else if (elo < 1200) {
+        max_depth = 2;
         qdepth = 1;
-        noise_cp = 140;
-        blunder_pct = 10;
-    } else if (level_idx == 2) {
-        /* Club (~1300-1400) */
-        depth = 2;
-        qdepth = 2;
-        noise_cp = 45;
+        noise_cp = 100 - ((elo - 800) * 55) / 400; /* 100..45 */
         blunder_pct = 0;
-    } else if (level_idx == 3) {
-        /* Strong (~1700-1800) */
-        depth = 3;
+    } else if (elo < 1600) {
+        max_depth = 2;
+        qdepth = 3;
+        noise_cp = 45 - ((elo - 1200) * 35) / 400; /* 45..10 */
+        blunder_pct = 0;
+    } else if (elo < 2200) {
+        max_depth = 3;
+        qdepth = 4;
+        noise_cp = (2200 - elo) / 50; /* 12..0 */
+        blunder_pct = 0;
+        node_cap = 200000ull;
+    } else if (elo < 3000) {
+        max_depth = 4;
         qdepth = 4;
         noise_cp = 0;
         blunder_pct = 0;
+        node_cap = 350000ull;
     } else {
-        /* Built-in max before Stockfish UCI hookup */
-        depth = 4;
-        qdepth = 4;
+        /* 3000..4000: iterative deepening capped by node budget so UI stays
+         * responsive */
+        max_depth = 6;
+        qdepth = 5;
         noise_cp = 0;
         blunder_pct = 0;
+        node_cap = 500000ull + (uint64_t)(elo - 3000) * 350ull;
     }
 
-    if (blunder_pct > 0 && (int)((rng_seed >> 33) % 100u) < blunder_pct) {
-        rng_seed = rng_seed * 6364136223846793005ull + 1442695040888963407ull;
-        *out_move = moves[(size_t)((rng_seed >> 33) % (uint64_t)n)];
+    if (blunder_pct > 0 &&
+        (int)(fao_rng_next(&rng_seed) % 100u) < blunder_pct) {
+        *out_move = moves[(size_t)(fao_rng_next(&rng_seed) % (uint64_t)n)];
         return true;
     }
 
-    fao_sort_moves(&tmp, moves, n);
+    best_move = moves[0];
+
+    for (d = 1; d <= max_depth; ++d) {
+        fao_search_t sr;
+        int best_sc = -FAO_INF;
+        fao_move_t iter_best = best_move;
+        int i;
+
+        sr.nodes = 0u;
+        sr.max_nodes = node_cap;
+        sr.deadline_ms = deadline_ms;
+        sr.stop_flag = stop_flag;
+        sr.aborted = false;
+
+        fao_sort_moves(&tmp, moves, n, best_move, has_best);
+
+        for (i = 0; i < n; ++i) {
+            fao_undo_t u;
+            int sc;
+            if (!fao_board_make_move(&tmp, moves[i], &u)) {
+                continue;
+            }
+            if (d <= 1) {
+                sc = -fao_quiesce(&tmp, &sr, -FAO_INF, FAO_INF, qdepth);
+            } else {
+                sc = -fao_alphabeta(&tmp, &sr, d - 1, qdepth, 1, -FAO_INF,
+                                    FAO_INF);
+            }
+            fao_board_unmake_move(&tmp, moves[i], &u);
+            if (sr.aborted) {
+                break;
+            }
+
+            if (noise_cp > 0 && sc > -FAO_MATE + 100 && sc < FAO_MATE - 100) {
+                sc += (int)(fao_rng_next(&rng_seed) %
+                            (uint64_t)(noise_cp * 2 + 1)) -
+                      noise_cp;
+            }
+            if (sc > best_sc) {
+                best_sc = sc;
+                iter_best = moves[i];
+            }
+        }
+
+        if (!sr.aborted) {
+            best_move = iter_best;
+            has_best = true;
+            if (best_sc >= FAO_MATE - 64) {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    *out_move = best_move;
+    return true;
+}
+
+int fao_bot_static_eval(const fao_board_t *b) {
+    return fao_eval(b);
+}
+
+bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
+                          uint32_t max_ms, const volatile int *stop_flag,
+                          int *out_score_cp, fao_move_t *out_best_move) {
+    fao_move_t moves[256];
+    int n = fao_gen_legal_moves(b, moves, 256);
+    fao_board_t tmp = *b;
+    fao_search_t sr;
+    fao_move_t best_move = {0};
+    int best_sc = -FAO_INF;
+    int i;
+
+    if (out_score_cp == NULL || out_best_move == NULL) {
+        return false;
+    }
+    if (n <= 0) {
+        *out_score_cp = fao_board_in_check(b, (fao_color_t)b->side) ? -FAO_MATE : 0;
+        return false;
+    }
+    if (depth < 1) {
+        depth = 1;
+    }
+
+    sr.nodes = 0u;
+    sr.max_nodes = 0u;
+    sr.deadline_ms = (max_ms > 0u) ? (fao_bot_now_ms() + max_ms) : 0u;
+    sr.stop_flag = stop_flag;
+    sr.aborted = false;
+
+    best_move = moves[0];
+    fao_sort_moves(&tmp, moves, n, *out_best_move, false);
 
     for (i = 0; i < n; ++i) {
         fao_undo_t u;
@@ -228,24 +419,21 @@ bool fao_bot_pick_move(const fao_board_t *b, int level_idx, uint64_t rng_seed,
             continue;
         }
         if (depth <= 1) {
-            sc = -fao_quiesce(&tmp, -FAO_INF, FAO_INF, qdepth);
+            sc = -fao_quiesce(&tmp, &sr, -FAO_INF, FAO_INF, qdepth);
         } else {
-            sc = -fao_alphabeta(&tmp, depth - 1, 1, -FAO_INF, FAO_INF);
+            sc = -fao_alphabeta(&tmp, &sr, depth - 1, qdepth, 1, -FAO_INF, FAO_INF);
         }
         fao_board_unmake_move(&tmp, moves[i], &u);
-
-        if (noise_cp > 0) {
-            rng_seed =
-                rng_seed * 6364136223846793005ull + 1442695040888963407ull;
-            sc += (int)((rng_seed >> 33) % (uint64_t)(noise_cp * 2 + 1)) -
-                  noise_cp;
+        if (sr.aborted) {
+            return false;
         }
         if (sc > best_sc) {
             best_sc = sc;
-            best_idx = i;
+            best_move = moves[i];
         }
     }
 
-    *out_move = moves[best_idx];
+    *out_score_cp = best_sc;
+    *out_best_move = best_move;
     return true;
 }
