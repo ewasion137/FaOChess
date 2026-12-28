@@ -8,11 +8,15 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(SOL_DIR "${CMAKE_SOURCE_DIR}/third_party/solsticesfg")
 
 set(FAO_SOURCES
+    core/fao_board.c
+    core/fao_bot.c
     client/sol_impl.c
     client/main.c
     client/ui/fao_icons.c
     client/ui/fao_widgets.c
     client/ui/fao_menu.c
+    client/ui/fao_pieces.c
+    client/ui/fao_game.c
     client/svg/svg.c
     "${SOL_DIR}/gpu/sol_gpu.c"
 )
@@ -46,6 +50,7 @@ endif()
 add_executable(faochess ${FAO_SOURCES})
 
 target_include_directories(faochess PRIVATE
+    "${CMAKE_SOURCE_DIR}"
     "${CMAKE_SOURCE_DIR}/client"
     "${CMAKE_SOURCE_DIR}/core"
     "${SOL_DIR}"

@@ -246,7 +246,7 @@ static sol_color_t svg_apply_alpha(sol_color_t col, double opacity) {
  */
 
 static svg_mat_t svg_mat_ident(void) {
-    svg_mat_t m = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    svg_mat_t m = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
     return m;
 }
 

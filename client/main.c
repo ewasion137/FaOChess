@@ -1,5 +1,5 @@
 /*
- * FaOChess — Desktop entry point & main loop
+ * FaOChess - Desktop entry point & main loop
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -9,7 +9,9 @@
 #include "fao_app.h"
 #include "sol_backend.h"
 #include "sol_gpu.h"
+#include "ui/fao_game.h"
 #include "ui/fao_menu.h"
+#include "ui/fao_pieces.h"
 #include "ui/fao_widgets.h"
 
 static bool fao_try_load_font(sol_font_t *font, const char *rel_a,
@@ -53,15 +55,12 @@ static void fao_app_init(fao_app_t *app, int32_t w, int32_t h,
 }
 
 static void fao_app_destroy(fao_app_t *app) {
-    if (app->has_ui) {
+    if (app->has_ui)
         sol_font_destroy(&app->font_ui);
-    }
-    if (app->has_ui_bold) {
+    if (app->has_ui_bold)
         sol_font_destroy(&app->font_ui_bold);
-    }
-    if (app->has_mono_bold) {
+    if (app->has_mono_bold)
         sol_font_destroy(&app->font_mono_bold);
-    }
 }
 
 int main(void) {
@@ -70,9 +69,13 @@ int main(void) {
     sol_gpu_t *gpu;
     sol_cmd_list_t cmds;
     fao_app_t app;
+    fao_piece_atlas_t pieces;
+    fao_game_t game;
+    fao_screen_t prev_screen = FAO_SCREEN_MENU;
     uint64_t last_ms;
 
     sol_mt_init(0);
+    fao_chess_init();
 
     memset(&desc, 0, sizeof(desc));
     desc.title = "FaOChess";
@@ -102,6 +105,8 @@ int main(void) {
         sol_window_get_size(win, &w, &h);
         fao_app_init(&app, w, h, gpu);
     }
+    fao_pieces_load(&pieces);
+    memset(&game, 0, sizeof(game));
 
     last_ms = sol_time_ms();
 
@@ -169,13 +174,28 @@ int main(void) {
         last_ms = now;
         app.now_ms = now;
 
-        fao_menu_update(&app);
+        if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+            if (prev_screen != FAO_SCREEN_GAME_PLACEHOLDER) {
+                fao_game_start(&game, &app.bot_cfg);
+            }
+            if (!fao_game_update(&game, &app)) {
+                app.screen = FAO_SCREEN_MENU;
+            }
+        } else {
+            fao_menu_update(&app);
+        }
+        prev_screen = app.screen;
+
         app.mouse_pressed = false;
         app.mouse_released = false;
 
         sol_cmd_list_reset(&cmds);
         fao_render_background(&app, &cmds);
-        fao_menu_render(&app, &cmds);
+        if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+            fao_game_render(&game, &app, &pieces, &cmds);
+        } else {
+            fao_menu_render(&app, &cmds);
+        }
         fao_render_toast(&app, &cmds);
 
         if (gpu != NULL && sol_gpu_exec(gpu, &cmds, app.win_w, app.win_h)) {
@@ -190,6 +210,7 @@ int main(void) {
         }
     }
 
+    fao_pieces_destroy(&pieces);
     fao_app_destroy(&app);
     sol_cmd_list_destroy(&cmds);
     sol_gpu_destroy(gpu);
