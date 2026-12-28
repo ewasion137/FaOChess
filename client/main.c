@@ -9,6 +9,7 @@
 #include "fao_app.h"
 #include "sol_backend.h"
 #include "sol_gpu.h"
+#include "ui/fao_analysis.h"
 #include "ui/fao_game.h"
 #include "ui/fao_menu.h"
 #include "ui/fao_pieces.h"
@@ -71,6 +72,7 @@ int main(void) {
     fao_app_t app;
     fao_piece_atlas_t pieces;
     fao_game_t game;
+    fao_analysis_t analysis;
     fao_screen_t prev_screen = FAO_SCREEN_MENU;
     uint64_t last_ms;
 
@@ -107,6 +109,7 @@ int main(void) {
     }
     fao_pieces_load(&pieces);
     memset(&game, 0, sizeof(game));
+    memset(&analysis, 0, sizeof(analysis));
 
     last_ms = sol_time_ms();
 
@@ -152,11 +155,20 @@ int main(void) {
             case SOL_EVENT_KEY_DOWN:
                 if (ev.key == SOL_KEY_ESCAPE) {
                     if (app.screen == FAO_SCREEN_BOT_SETUP ||
-                        app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+                        app.screen == FAO_SCREEN_GAME_PLACEHOLDER ||
+                        app.screen == FAO_SCREEN_ANALYSIS) {
                         app.screen = FAO_SCREEN_MENU;
                     } else {
                         app.running = false;
                     }
+                } else if (ev.key == SOL_KEY_LEFT) {
+                    app.key_left = true;
+                } else if (ev.key == SOL_KEY_RIGHT) {
+                    app.key_right = true;
+                } else if (ev.key == SOL_KEY_HOME) {
+                    app.key_home = true;
+                } else if (ev.key == SOL_KEY_END) {
+                    app.key_end = true;
                 }
                 break;
             default:
@@ -181,15 +193,35 @@ int main(void) {
         app.now_ms = now;
 
         if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+            if (analysis.initialized) {
+                fao_analysis_shutdown(&analysis);
+            }
             if (prev_screen != FAO_SCREEN_GAME_PLACEHOLDER) {
                 fao_game_start(&game, &app.bot_cfg);
             }
             if (!fao_game_update(&game, &app)) {
+                if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
+                    app.screen = FAO_SCREEN_MENU;
+                }
+            }
+        } else if (app.screen == FAO_SCREEN_ANALYSIS) {
+            if (game.initialized) {
+                fao_game_shutdown(&game);
+            }
+            if (prev_screen != FAO_SCREEN_ANALYSIS) {
+                fao_analysis_start(&analysis, app.analysis_title,
+                                   app.analysis_uci,
+                                   app.analysis_side == 'B');
+            }
+            if (!fao_analysis_update(&analysis, &app)) {
                 app.screen = FAO_SCREEN_MENU;
             }
         } else {
             if (game.initialized) {
                 fao_game_shutdown(&game);
+            }
+            if (analysis.initialized) {
+                fao_analysis_shutdown(&analysis);
             }
             fao_menu_update(&app);
         }
@@ -199,11 +231,17 @@ int main(void) {
         app.mouse_released = false;
         app.rmouse_pressed = false;
         app.rmouse_released = false;
+        app.key_left = false;
+        app.key_right = false;
+        app.key_home = false;
+        app.key_end = false;
 
         sol_cmd_list_reset(&cmds);
         fao_render_background(&app, &cmds);
         if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
             fao_game_render(&game, &app, &pieces, &cmds);
+        } else if (app.screen == FAO_SCREEN_ANALYSIS) {
+            fao_analysis_render(&analysis, &app, &pieces, &cmds);
         } else {
             fao_menu_render(&app, &cmds);
         }
@@ -222,6 +260,7 @@ int main(void) {
         }
     }
 
+    fao_analysis_shutdown(&analysis);
     fao_game_shutdown(&game);
     fao_pieces_destroy(&pieces);
     fao_app_destroy(&app);

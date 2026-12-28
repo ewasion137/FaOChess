@@ -83,10 +83,8 @@ void fao_menu_init(fao_app_t *app) {
     app->cards[2].locked = true;
 
     app->cards[3].title = "Match analysis";
-    app->cards[3].subtitle = "Infinite match analysis using Stockfish on CPU";
-    app->cards[3].lock_reason =
-        "«Match analysis» - soon (Connect Stockfish 19)";
-    app->cards[3].locked = true;
+    app->cards[3].subtitle = "Infinite analysis on CPU • Review saved games";
+    app->cards[3].locked = false;
 
     for (i = 0; i < 4; ++i) {
         sol_spring_init(&app->cards[i].hover_sp, 0, 260, 24);
@@ -204,6 +202,51 @@ void fao_menu_update(fao_app_t *app) {
                     app->screen = FAO_SCREEN_BOT_SETUP;
                     sol_spring_snap(&app->modal_sp, 0);
                     sol_spring_retarget(&app->modal_sp, SOL_ANIM_FX16_ONE);
+                } else if (i == 3) {
+                    /* Open latest saved game with moves, or free board */
+                    int j;
+                    app->analysis_uci[0] = '\0';
+                    app->analysis_side = 'W';
+                    snprintf(app->analysis_title, sizeof(app->analysis_title),
+                             "Free analysis");
+                    for (j = 0; j < app->archive_count; ++j) {
+                        if (app->archive[j].moves_uci[0] != '\0') {
+                            snprintf(app->analysis_uci,
+                                     sizeof(app->analysis_uci), "%s",
+                                     app->archive[j].moves_uci);
+                            snprintf(app->analysis_title,
+                                     sizeof(app->analysis_title), "vs %s",
+                                     app->archive[j].opponent);
+                            app->analysis_side = app->archive[j].side;
+                            break;
+                        }
+                    }
+                    app->screen = FAO_SCREEN_ANALYSIS;
+                }
+            }
+        }
+
+        /* Click a saved game row in Match archive to analyze */
+        if (app->mouse_released && app->archive_count > 0 &&
+            sol_rect_contains_point(app->archive_rect, mx, my)) {
+            int32_t body_y = app->archive_rect.y + 42;
+            int32_t row_h = 26;
+            if (my >= body_y && my < app->archive_rect.y + app->archive_rect.h - 4) {
+                int idx = (my - body_y) / row_h;
+                if (idx >= 0 && idx < app->archive_count) {
+                    const fao_archive_entry_t *e = &app->archive[idx];
+                    if (e->moves_uci[0] != '\0') {
+                        snprintf(app->analysis_uci, sizeof(app->analysis_uci),
+                                 "%s", e->moves_uci);
+                        snprintf(app->analysis_title,
+                                 sizeof(app->analysis_title), "vs %s",
+                                 e->opponent);
+                        app->analysis_side = e->side;
+                        app->screen = FAO_SCREEN_ANALYSIS;
+                    } else {
+                        fao_show_toast(app,
+                                       "No move list saved for this old game");
+                    }
                 }
             }
         }
@@ -402,9 +445,9 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
                   "Match archive", 15, FAO_TEXT, SOL_ALIGN_LEFT,
                   SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
     fao_draw_text(cmds, f_mono,
-                  SOL_RECT(ar.x + ar.w - 180, ar.y + 10, 162, 24),
-                  "Local save", 11, FAO_TEXT_MUTED, SOL_ALIGN_RIGHT,
-                  SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+                  SOL_RECT(ar.x + ar.w - 260, ar.y + 10, 242, 24),
+                  "Local save  •  Click to review", 11, FAO_TEXT_MUTED,
+                  SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
 
     sol_cmd_fill_rect(cmds, SOL_RECT(ar.x + 18, ar.y + 38, ar.w - 36, 1),
                       SOL_ARGB(42, 255, 255, 255));
@@ -430,7 +473,15 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
         const char *side_lbl = (e->side == 'B') ? "Black" : "White";
         sol_color_t res_col = FAO_TEXT_MUTED;
 
-        if ((i & 1) == 0) {
+        bool hov_row = (app->mouse_y >= ry && app->mouse_y < ry + row_h &&
+                        app->mouse_x >= ar.x + 12 &&
+                        app->mouse_x <= ar.x + ar.w - 12 &&
+                        e->moves_uci[0] != '\0');
+        if (hov_row) {
+            sol_cmd_fill_rounded_rect_ex(
+                cmds, SOL_RECT(ar.x + 12, ry + 1, ar.w - 24, row_h - 2),
+                SOL_CORNERS(6, 6, 6, 6), SOL_ARGB(62, 98, 148, 255));
+        } else if ((i & 1) == 0) {
             sol_cmd_fill_rounded_rect_ex(
                 cmds, SOL_RECT(ar.x + 12, ry + 1, ar.w - 24, row_h - 2),
                 SOL_CORNERS(6, 6, 6, 6), SOL_ARGB(24, 255, 255, 255));

@@ -79,6 +79,202 @@ static bool fao_bot_job_is_done(const fao_bot_job_t *job) {
 #endif
 }
 
+struct fao_review_job {
+    fao_move_t moves[FAO_MAX_HISTORY];
+    int move_count;
+    fao_color_t human_side;
+    volatile int stop;
+    volatile int done;
+    int counts[FAO_GRADE_COUNT];
+#ifdef _WIN32
+    HANDLE thread;
+#else
+    pthread_t thread;
+#endif
+};
+
+static void fao_build_moves_uci(const fao_game_t *g, char out[FAO_MAX_UCI_STR]) {
+    int i;
+    size_t pos = 0;
+    out[0] = '\0';
+    for (i = 0; i < g->history_count; ++i) {
+        char uci[6];
+        size_t len;
+        fao_move_to_uci(g->history[i].move, uci);
+        len = strlen(uci);
+        if (pos + len + 2 >= FAO_MAX_UCI_STR) {
+            break;
+        }
+        if (pos > 0) {
+            out[pos++] = ' ';
+        }
+        memcpy(out + pos, uci, len);
+        pos += len;
+        out[pos] = '\0';
+    }
+}
+
+static void fao_run_review_job(fao_review_job_t *job) {
+    fao_board_t b;
+    int i;
+    fao_board_startpos(&b);
+
+    for (i = 0; i < job->move_count && !job->stop; ++i) {
+        fao_move_t m = job->moves[i];
+        fao_undo_t u;
+        bool is_human = ((fao_color_t)b.side == job->human_side);
+
+        if (is_human) {
+            int best_cp = 0;
+            int after_cp = 0;
+            int loss = 0;
+            fao_move_t best_m = {0};
+            bool is_sac = false;
+            bool ok_best;
+
+            if (i < 6) {
+                /* First 3 full moves count as opening book */
+                job->counts[FAO_GRADE_BOOK]++;
+                fao_board_make_move(&b, m, &u);
+                continue;
+            }
+
+            ok_best = fao_bot_search_depth(&b, 2, 2, 90u, &job->stop, &best_cp,
+                                           &best_m);
+            if (job->stop) {
+                break;
+            }
+
+            if ((m.flags & FAO_FLAG_CAPTURE) == 0u &&
+                fao_board_is_square_attacked(&b, m.to,
+                                             (fao_color_t)(b.side ^ 1))) {
+                fao_color_t pc;
+                fao_piece_t pt = FAO_PIECE_NONE;
+                fao_board_piece_at(&b, m.from, &pc, &pt);
+                if (pt >= FAO_KNIGHT && pt <= FAO_QUEEN) {
+                    is_sac = true;
+                }
+            }
+
+            fao_board_make_move(&b, m, &u);
+
+            if (ok_best) {
+                fao_move_t dummy = {0};
+                int opp_cp = 0;
+                if (fao_bot_search_depth(&b, 1, 2, 60u, &job->stop, &opp_cp,
+                                         &dummy)) {
+                    after_cp = -opp_cp;
+                } else {
+                    after_cp = -fao_bot_static_eval(&b);
+                }
+                loss = best_cp - after_cp;
+
+                if (m.from == best_m.from && m.to == best_m.to &&
+                    m.promo == best_m.promo) {
+                    if (is_sac) {
+                        job->counts[FAO_GRADE_BRILLIANT]++;
+                    } else if (loss <= -20 || (m.flags & FAO_FLAG_CAPTURE) != 0u) {
+                        job->counts[FAO_GRADE_GREAT]++;
+                    } else {
+                        job->counts[FAO_GRADE_BEST]++;
+                    }
+                } else if (loss <= 25) {
+                    if (is_sac) {
+                        job->counts[FAO_GRADE_TRICKY]++;
+                    } else {
+                        job->counts[FAO_GRADE_BEST]++;
+                    }
+                } else if (loss <= 85) {
+                    job->counts[FAO_GRADE_GOOD]++;
+                } else if (loss <= 150) {
+                    job->counts[FAO_GRADE_TRICKY]++;
+                } else if (loss <= 280) {
+                    job->counts[FAO_GRADE_MISTAKE]++;
+                } else {
+                    job->counts[FAO_GRADE_BLUNDER]++;
+                }
+            } else {
+                job->counts[FAO_GRADE_GOOD]++;
+            }
+        } else {
+            fao_board_make_move(&b, m, &u);
+        }
+    }
+
+#ifdef _WIN32
+    InterlockedExchange((volatile LONG *)&job->done, 1L);
+#else
+    __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+#endif
+}
+
+#ifdef _WIN32
+static DWORD WINAPI fao_review_thread_fn(LPVOID param) {
+    fao_run_review_job((fao_review_job_t *)param);
+    return 0;
+}
+#else
+static void *fao_review_thread_fn(void *param) {
+    fao_run_review_job((fao_review_job_t *)param);
+    return NULL;
+}
+#endif
+
+static void fao_review_job_join_free(fao_game_t *g, bool cancel) {
+    fao_review_job_t *job = g->review_job;
+    if (job == NULL) {
+        return;
+    }
+    if (cancel) {
+        job->stop = 1;
+    }
+#ifdef _WIN32
+    if (job->thread != NULL) {
+        WaitForSingleObject(job->thread, INFINITE);
+        CloseHandle(job->thread);
+    }
+#else
+    pthread_join(job->thread, NULL);
+#endif
+    free(job);
+    g->review_job = NULL;
+}
+
+static void fao_start_review_job(fao_game_t *g) {
+    fao_review_job_t *job;
+    int i;
+    fao_review_job_join_free(g, true);
+    g->review_started = true;
+    g->review_done = false;
+    memset(g->review_counts, 0, sizeof(g->review_counts));
+
+    job = (fao_review_job_t *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        g->review_done = true;
+        return;
+    }
+    job->move_count = g->history_count;
+    job->human_side = g->human_side;
+    for (i = 0; i < g->history_count; ++i) {
+        job->moves[i] = g->history[i].move;
+    }
+#ifdef _WIN32
+    job->thread = CreateThread(NULL, 0, fao_review_thread_fn, job, 0, NULL);
+    if (job->thread == NULL) {
+        free(job);
+        g->review_done = true;
+        return;
+    }
+#else
+    if (pthread_create(&job->thread, NULL, fao_review_thread_fn, job) != 0) {
+        free(job);
+        g->review_done = true;
+        return;
+    }
+#endif
+    g->review_job = job;
+}
+
 static void fao_bot_job_join_free(fao_game_t *g, bool cancel) {
     fao_bot_job_t *job = g->bot_job;
     if (job == NULL) {
@@ -257,6 +453,20 @@ static void fao_game_layout(fao_game_t *g, int32_t win_w, int32_t win_h) {
     }
     g->panel_rect = SOL_RECT(px, top_y, panel_w, total_h);
 
+    /* Game-over modal centered over board */
+    {
+        int32_t mw = fao_clamp_i32(bsz - 40, 320, 400);
+        int32_t mh = 304;
+        int32_t mx_m = bx + (bsz - mw) / 2;
+        int32_t my_m = by + (bsz - mh) / 2;
+        int32_t half_w = (mw - 46) / 2;
+        g->over_modal_rect = SOL_RECT(mx_m, my_m, mw, mh);
+        g->btn_review_rect = SOL_RECT(mx_m + 18, my_m + mh - 102, mw - 36, 40);
+        g->btn_newbot_rect = SOL_RECT(mx_m + 18, my_m + mh - 52, half_w, 38);
+        g->btn_rematch_rect =
+            SOL_RECT(mx_m + 18 + half_w + 10, my_m + mh - 52, half_w, 38);
+    }
+
     {
         int32_t pw = sq * 4 + 24;
         int32_t ph = sq + 24;
@@ -354,6 +564,7 @@ static void fao_commit_move(fao_game_t *g, fao_move_t m,
 }
 
 void fao_game_shutdown(fao_game_t *g) {
+    fao_review_job_join_free(g, true);
     fao_bot_job_join_free(g, true);
     g->bot_thinking = false;
     g->initialized = false;
@@ -364,6 +575,7 @@ void fao_game_start(fao_game_t *g, const fao_bot_cfg_t *cfg) {
     static const int64_t k_inc_ms[5] = {0, 0, 2000, 0, 0};
     int tidx = (cfg != NULL) ? fao_clamp_i32(cfg->time_idx, 0, 4) : 0;
 
+    fao_review_job_join_free(g, true);
     fao_bot_job_join_free(g, true);
     memset(g, 0, sizeof(*g));
     g->initialized = true;
@@ -402,6 +614,9 @@ void fao_game_start(fao_game_t *g, const fao_bot_cfg_t *cfg) {
     sol_spring_init(&g->btn_flip_sp, 0, 280, 25);
     sol_spring_init(&g->btn_resign_sp, 0, 280, 25);
     sol_spring_init(&g->btn_menu_sp, 0, 280, 25);
+    sol_spring_init(&g->btn_review_sp, 0, 280, 25);
+    sol_spring_init(&g->btn_newbot_sp, 0, 280, 25);
+    sol_spring_init(&g->btn_rematch_sp, 0, 280, 25);
 
     if (g->human_side == FAO_BLACK) {
         fao_start_bot_turn(g);
@@ -521,27 +736,49 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
         }
     }
 
-    /* Auto-save completed game to local archive */
-    if (fao_game_is_over(g) && !g->archive_saved && g->history_count > 0) {
-        char bot_name[32];
-        const char *res_str = "Draw";
-        g->archive_saved = true;
-        if (g->bot_elo >= 4000) {
-            snprintf(bot_name, sizeof(bot_name), "FaOBot MAX");
-        } else {
-            snprintf(bot_name, sizeof(bot_name), "FaOBot %d", g->bot_elo);
+    /* Auto-save completed game to local archive & start post-game review */
+    if (fao_game_is_over(g)) {
+        if (!g->archive_saved && g->history_count > 0) {
+            char bot_name[32];
+            char uci_buf[FAO_MAX_UCI_STR];
+            const char *res_str = "Draw";
+            g->archive_saved = true;
+            fao_build_moves_uci(g, uci_buf);
+            if (g->bot_elo >= 4000) {
+                snprintf(bot_name, sizeof(bot_name), "FaOBot MAX");
+            } else {
+                snprintf(bot_name, sizeof(bot_name), "FaOBot %d", g->bot_elo);
+            }
+            if (g->resigned) {
+                res_str = "Loss";
+            } else if (g->time_out) {
+                res_str = (g->time_loser == g->human_side) ? "Loss" : "Win";
+            } else if (g->status == FAO_STATUS_CHECKMATE) {
+                res_str = ((fao_color_t)g->board.side == g->human_side) ? "Loss"
+                                                                         : "Win";
+            }
+            fao_archive_append(app, bot_name,
+                               (g->human_side == FAO_WHITE) ? 'W' : 'B',
+                               res_str, (g->history_count + 1) / 2, uci_buf);
         }
-        if (g->resigned) {
-            res_str = "Loss";
-        } else if (g->time_out) {
-            res_str = (g->time_loser == g->human_side) ? "Loss" : "Win";
-        } else if (g->status == FAO_STATUS_CHECKMATE) {
-            res_str = ((fao_color_t)g->board.side == g->human_side) ? "Loss"
-                                                                     : "Win";
+        if (!g->review_started && g->history_count > 0) {
+            fao_start_review_job(g);
         }
-        fao_archive_append(app, bot_name,
-                           (g->human_side == FAO_WHITE) ? 'W' : 'B', res_str,
-                           (g->history_count + 1) / 2);
+        if (g->review_job != NULL) {
+            int done;
+#ifdef _WIN32
+            done = (int)InterlockedCompareExchange(
+                (volatile LONG *)&g->review_job->done, 0L, 0L);
+#else
+            done = __atomic_load_n(&g->review_job->done, __ATOMIC_ACQUIRE);
+#endif
+            if (done) {
+                memcpy(g->review_counts, g->review_job->counts,
+                       sizeof(g->review_counts));
+                fao_review_job_join_free(g, false);
+                g->review_done = true;
+            }
+        }
     }
 
     /* Sidebar buttons */
@@ -603,8 +840,66 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
             return true;
         }
         if (sol_rect_contains_point(g->btn_analysis_rect, mx, my)) {
-            fao_show_toast(app, "Match analysis - soon");
-            return true;
+            fao_build_moves_uci(g, app->analysis_uci);
+            snprintf(app->analysis_title, sizeof(app->analysis_title),
+                     (g->bot_elo >= 4000) ? "vs FaOBot MAX" : "vs FaOBot %d",
+                     g->bot_elo);
+            app->analysis_side = (g->human_side == FAO_WHITE) ? 'W' : 'B';
+            fao_game_shutdown(g);
+            app->screen = FAO_SCREEN_ANALYSIS;
+            return false;
+        }
+    }
+
+    /* Game-over modal buttons */
+    if (fao_game_is_over(g)) {
+        bool hov_rev = sol_rect_contains_point(g->btn_review_rect, mx, my);
+        bool hov_nb = sol_rect_contains_point(g->btn_newbot_rect, mx, my);
+        bool hov_rem = sol_rect_contains_point(g->btn_rematch_rect, mx, my);
+        sol_spring_retarget(&g->btn_review_sp, hov_rev ? SOL_ANIM_FX16_ONE : 0);
+        sol_spring_retarget(&g->btn_newbot_sp, hov_nb ? SOL_ANIM_FX16_ONE : 0);
+        sol_spring_retarget(&g->btn_rematch_sp, hov_rem ? SOL_ANIM_FX16_ONE : 0);
+        sol_spring_step(&g->btn_review_sp, app->dt_ms);
+        sol_spring_step(&g->btn_newbot_sp, app->dt_ms);
+        sol_spring_step(&g->btn_rematch_sp, app->dt_ms);
+
+        if (app->mouse_released) {
+            if (hov_rev) {
+                fao_build_moves_uci(g, app->analysis_uci);
+                snprintf(app->analysis_title, sizeof(app->analysis_title),
+                         (g->bot_elo >= 4000) ? "vs FaOBot MAX"
+                                              : "vs FaOBot %d",
+                         g->bot_elo);
+                app->analysis_side = (g->human_side == FAO_WHITE) ? 'W' : 'B';
+                fao_game_shutdown(g);
+                app->screen = FAO_SCREEN_ANALYSIS;
+                return false;
+            }
+            if (hov_nb) {
+                fao_game_shutdown(g);
+                app->screen = FAO_SCREEN_BOT_SETUP;
+                sol_spring_snap(&app->modal_sp, 0);
+                sol_spring_retarget(&app->modal_sp, SOL_ANIM_FX16_ONE);
+                return false;
+            }
+            if (hov_rem) {
+                fao_bot_cfg_t tmp_cfg;
+                tmp_cfg.side = g->side_choice;
+                tmp_cfg.elo = g->bot_elo;
+                tmp_cfg.time_idx = 0;
+                if (g->timed) {
+                    if (g->inc_ms == 2000)
+                        tmp_cfg.time_idx = 2;
+                    else if (g->clock_ms[0] <= 70000)
+                        tmp_cfg.time_idx = 1;
+                    else if (g->clock_ms[0] <= 310000)
+                        tmp_cfg.time_idx = 3;
+                    else
+                        tmp_cfg.time_idx = 4;
+                }
+                fao_game_start(g, &tmp_cfg);
+                return true;
+            }
         }
     }
 
@@ -1143,7 +1438,7 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
         fao_render_small_btn(cmds, f_ui, g->btn_online_rect, "Online (Soon)", 0,
                              false, true);
         fao_render_small_btn(cmds, f_ui, g->btn_analysis_rect,
-                             "Analysis (Soon)", 0, false, true);
+                             "Analysis", 0, false, false);
 
         fao_render_small_btn(cmds, f_ui, g->btn_menu_rect, "Main Menu",
                              g->btn_menu_sp.value_fp16, false, false);
@@ -1290,5 +1585,130 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
                             SOL_RECT(pr.x + 4, pr.y + 4, sq - 8, sq - 8),
                             g->human_side, k_pr[i]);
         }
+    }
+
+    /* Game-over compact modal with live move evaluation summary */
+    if (fao_game_is_over(g)) {
+        static const char *const k_grade_names[FAO_GRADE_COUNT] = {
+            "Brilliant", "Great", "Best", "Good",
+            "Book", "Tricky", "Mistake", "Blunder"};
+        static const sol_color_t k_grade_cols[FAO_GRADE_COUNT] = {
+            SOL_RGB(62, 206, 198),  /* Brilliant */
+            SOL_RGB(98, 168, 255),  /* Great */
+            SOL_RGB(118, 214, 148), /* Best */
+            SOL_RGB(152, 202, 162), /* Good */
+            SOL_RGB(196, 168, 120), /* Book */
+            SOL_RGB(238, 186, 86),  /* Tricky */
+            SOL_RGB(240, 146, 78),  /* Mistake */
+            SOL_RGB(235, 92, 98)    /* Blunder */
+        };
+        static const int k_win_grades[7] = {
+            FAO_GRADE_GOOD, FAO_GRADE_BEST, FAO_GRADE_GREAT,
+            FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY, FAO_GRADE_BOOK,
+            FAO_GRADE_MISTAKE};
+        static const int k_draw_grades[7] = {
+            FAO_GRADE_GOOD, FAO_GRADE_BEST, FAO_GRADE_GREAT,
+            FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY, FAO_GRADE_BLUNDER,
+            FAO_GRADE_MISTAKE};
+        static const int k_loss_grades[5] = {
+            FAO_GRADE_GREAT, FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY,
+            FAO_GRADE_BLUNDER, FAO_GRADE_MISTAKE};
+
+        sol_rect_t mr = g->over_modal_rect;
+        const char *title = "Draw";
+        const char *reason = "Draw";
+        sol_color_t title_col = FAO_TEXT;
+        const int *grades = k_draw_grades;
+        int grade_n = 7;
+        int is_win = 0;
+        int is_loss = 0;
+
+        if (g->resigned) {
+            is_loss = 1;
+            reason = "Resigned";
+        } else if (g->time_out) {
+            if (g->time_loser == g->human_side) {
+                is_loss = 1;
+            } else {
+                is_win = 1;
+            }
+            reason = "Time out";
+        } else if (g->status == FAO_STATUS_CHECKMATE) {
+            if ((fao_color_t)g->board.side == g->human_side) {
+                is_loss = 1;
+            } else {
+                is_win = 1;
+            }
+            reason = "Checkmate";
+        } else if (g->status == FAO_STATUS_STALEMATE) {
+            reason = "Stalemate";
+        } else if (g->status == FAO_STATUS_DRAW_50) {
+            reason = "50-move rule";
+        } else if (g->status == FAO_STATUS_DRAW_REP) {
+            reason = "Repetition";
+        } else if (g->status == FAO_STATUS_DRAW_MATERIAL) {
+            reason = "Insufficient material";
+        }
+
+        if (is_win) {
+            title = "You won!";
+            title_col = SOL_RGB(118, 214, 148);
+            grades = k_win_grades;
+            grade_n = 7;
+        } else if (is_loss) {
+            title = "Lose";
+            title_col = SOL_RGB(235, 108, 114);
+            grades = k_loss_grades;
+            grade_n = 5;
+        }
+
+        sol_cmd_fill_rect(cmds, br, SOL_ARGB(145, 8, 10, 18));
+        sol_cmd_box_shadow(cmds, mr, 16, 0, 14, 30, 0, SOL_ARGB(200, 0, 0, 0));
+        sol_cmd_fill_rounded_rect_ex(cmds, mr, SOL_CORNERS(16, 16, 16, 16),
+                                     SOL_ARGB(242, 22, 27, 40));
+        sol_cmd_draw_rounded_rect(cmds, mr, 16, 1, FAO_BORDER_HI);
+
+        fao_draw_text(cmds, f_bold, SOL_RECT(mr.x + 18, mr.y + 16, mr.w - 36, 30),
+                      title, 24, title_col, SOL_ALIGN_CENTER,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_ui, SOL_RECT(mr.x + 18, mr.y + 46, mr.w - 36, 20),
+                      reason, 13, FAO_TEXT_MUTED, SOL_ALIGN_CENTER,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+
+        sol_cmd_fill_rect(cmds, SOL_RECT(mr.x + 18, mr.y + 74, mr.w - 36, 1),
+                          SOL_ARGB(42, 255, 255, 255));
+
+        /* Evaluation summary area */
+        if (!g->review_done) {
+            fao_draw_text(cmds, f_mono,
+                          SOL_RECT(mr.x + 18, mr.y + 84, mr.w - 36, 102),
+                          "Evaluating moves...", 13, FAO_TEXT_MUTED,
+                          SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        } else {
+            int col_w = (mr.w - 44) / 2;
+            int gi;
+            for (gi = 0; gi < grade_n; ++gi) {
+                int id = grades[gi];
+                int cx = mr.x + 18 + (gi % 2) * (col_w + 8);
+                int cy = mr.y + 86 + (gi / 2) * 24;
+                char cnt_s[16];
+                snprintf(cnt_s, sizeof(cnt_s), "%d", g->review_counts[id]);
+                sol_cmd_fill_circle(cmds, cx + 6, cy + 10, 4, k_grade_cols[id]);
+                fao_draw_text(cmds, f_ui, SOL_RECT(cx + 16, cy, col_w - 42, 20),
+                              k_grade_names[id], 12, FAO_TEXT, SOL_ALIGN_LEFT,
+                              SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+                fao_draw_text(cmds, f_mono,
+                              SOL_RECT(cx + col_w - 28, cy, 24, 20), cnt_s, 12,
+                              k_grade_cols[id], SOL_ALIGN_RIGHT,
+                              SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+            }
+        }
+
+        fao_render_small_btn(cmds, f_bold, g->btn_review_rect, "Match review",
+                             g->btn_review_sp.value_fp16, true, false);
+        fao_render_small_btn(cmds, f_ui, g->btn_newbot_rect, "New bot",
+                             g->btn_newbot_sp.value_fp16, false, false);
+        fao_render_small_btn(cmds, f_ui, g->btn_rematch_rect, "Rematch",
+                             g->btn_rematch_sp.value_fp16, false, false);
     }
 }

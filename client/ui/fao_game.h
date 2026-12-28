@@ -19,6 +19,19 @@ typedef struct fao_arrow {
 } fao_arrow_t;
 
 typedef struct fao_bot_job fao_bot_job_t;
+typedef struct fao_review_job fao_review_job_t;
+
+enum {
+    FAO_GRADE_BRILLIANT = 0,
+    FAO_GRADE_GREAT,
+    FAO_GRADE_BEST,
+    FAO_GRADE_GOOD,
+    FAO_GRADE_BOOK,
+    FAO_GRADE_TRICKY,
+    FAO_GRADE_MISTAKE,
+    FAO_GRADE_BLUNDER,
+    FAO_GRADE_COUNT
+};
 
 typedef struct fao_hist_entry {
     char san[12];
@@ -48,6 +61,21 @@ typedef struct fao_game {
     bool bot_thinking;
     uint64_t bot_move_at_ms;
     fao_bot_job_t *bot_job;
+
+    /* Post-game move review (in-memory only, not saved) */
+    fao_review_job_t *review_job;
+    bool review_started;
+    bool review_done;
+    int review_counts[FAO_GRADE_COUNT];
+
+    /* Game-over modal buttons */
+    sol_rect_t over_modal_rect;
+    sol_rect_t btn_review_rect;
+    sol_rect_t btn_newbot_rect;
+    sol_rect_t btn_rematch_rect;
+    sol_spring_t btn_review_sp;
+    sol_spring_t btn_newbot_sp;
+    sol_spring_t btn_rematch_sp;
 
     /* Interaction */
     int selected_sq;
