@@ -17,13 +17,14 @@
 #endif
 
 #include "core/fao_bot.h"
+#include "engine/fao_uci.h"
 #include "sol_backend.h"
 #include "ui/fao_game.h"
 #include "ui/fao_theme.h"
 #include "ui/fao_widgets.h"
 
-#define FAO_BOT_THINK_MS 400ull
-#define FAO_BOT_SEARCH_MS 360u
+#define FAO_BOT_THINK_MS 0ull
+#define FAO_BOT_SEARCH_MS 0u
 
 #define FAO_SQ_LIGHT SOL_RGB(224, 229, 238)
 #define FAO_SQ_DARK SOL_RGB(88, 108, 138)
@@ -39,6 +40,7 @@
 
 struct fao_bot_job {
     fao_board_t board;
+    char moves_uci[FAO_MAX_UCI_STR];
     int elo;
     uint64_t seed;
     uint32_t max_ms;
@@ -53,19 +55,49 @@ struct fao_bot_job {
 #endif
 };
 
+static bool fao_bot_run_job(fao_bot_job_t *job) {
+    if (job->elo >= 1320) {
+        fao_uci_t *sf = fao_uci_open();
+        if (sf != NULL) {
+            fao_uci_result_t res;
+            int depth = (job->elo >= 4000) ? 16
+                        : ((job->elo >= 3000) ? 14 : 12);
+            fao_uci_set_multipv(sf, 1);
+            fao_uci_set_elo(sf, job->elo);
+            if (fao_uci_analyze(sf, job->moves_uci, depth, 0u, &job->stop,
+                                &res) &&
+                res.has_best) {
+                fao_move_t legal[256];
+                int n = fao_gen_legal_moves(&job->board, legal, 256);
+                int i;
+                for (i = 0; i < n; ++i) {
+                    char u[6];
+                    fao_move_to_uci(legal[i], u);
+                    if (strcmp(u, res.best_uci) == 0) {
+                        job->move = legal[i];
+                        fao_uci_close(sf);
+                        return true;
+                    }
+                }
+            }
+            fao_uci_close(sf);
+        }
+    }
+    return fao_bot_pick_move_ex(&job->board, job->elo, job->seed, job->max_ms,
+                                &job->stop, &job->move);
+}
+
 #ifdef _WIN32
 static DWORD WINAPI fao_bot_thread_fn(LPVOID param) {
     fao_bot_job_t *job = (fao_bot_job_t *)param;
-    job->ok = fao_bot_pick_move_ex(&job->board, job->elo, job->seed,
-                                   job->max_ms, &job->stop, &job->move);
+    job->ok = fao_bot_run_job(job);
     InterlockedExchange((volatile LONG *)&job->done, 1L);
     return 0;
 }
 #else
 static void *fao_bot_thread_fn(void *param) {
     fao_bot_job_t *job = (fao_bot_job_t *)param;
-    job->ok = fao_bot_pick_move_ex(&job->board, job->elo, job->seed,
-                                   job->max_ms, &job->stop, &job->move);
+    job->ok = fao_bot_run_job(job);
     __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -73,7 +105,8 @@ static void *fao_bot_thread_fn(void *param) {
 
 static bool fao_bot_job_is_done(const fao_bot_job_t *job) {
 #ifdef _WIN32
-    return InterlockedCompareExchange((volatile LONG *)&job->done, 0L, 0L) != 0L;
+    return InterlockedCompareExchange((volatile LONG *)&job->done, 0L, 0L) !=
+           0L;
 #else
     return __atomic_load_n(&job->done, __ATOMIC_ACQUIRE) != 0;
 #endif
@@ -93,7 +126,8 @@ struct fao_review_job {
 #endif
 };
 
-static void fao_build_moves_uci(const fao_game_t *g, char out[FAO_MAX_UCI_STR]) {
+static void fao_build_moves_uci(const fao_game_t *g,
+                                char out[FAO_MAX_UCI_STR]) {
     int i;
     size_t pos = 0;
     out[0] = '\0';
@@ -124,81 +158,12 @@ static void fao_run_review_job(fao_review_job_t *job) {
         fao_undo_t u;
         bool is_human = ((fao_color_t)b.side == job->human_side);
 
-        if (is_human) {
-            int best_cp = 0;
-            int after_cp = 0;
-            int loss = 0;
-            fao_move_t best_m = {0};
-            bool is_sac = false;
-            bool ok_best;
-
-            if (i < 6) {
-                /* First 3 full moves count as opening book */
-                job->counts[FAO_GRADE_BOOK]++;
-                fao_board_make_move(&b, m, &u);
-                continue;
-            }
-
-            ok_best = fao_bot_search_depth(&b, 2, 2, 90u, &job->stop, &best_cp,
-                                           &best_m);
-            if (job->stop) {
-                break;
-            }
-
-            if ((m.flags & FAO_FLAG_CAPTURE) == 0u &&
-                fao_board_is_square_attacked(&b, m.to,
-                                             (fao_color_t)(b.side ^ 1))) {
-                fao_color_t pc;
-                fao_piece_t pt = FAO_PIECE_NONE;
-                fao_board_piece_at(&b, m.from, &pc, &pt);
-                if (pt >= FAO_KNIGHT && pt <= FAO_QUEEN) {
-                    is_sac = true;
-                }
-            }
-
-            fao_board_make_move(&b, m, &u);
-
-            if (ok_best) {
-                fao_move_t dummy = {0};
-                int opp_cp = 0;
-                if (fao_bot_search_depth(&b, 1, 2, 60u, &job->stop, &opp_cp,
-                                         &dummy)) {
-                    after_cp = -opp_cp;
-                } else {
-                    after_cp = -fao_bot_static_eval(&b);
-                }
-                loss = best_cp - after_cp;
-
-                if (m.from == best_m.from && m.to == best_m.to &&
-                    m.promo == best_m.promo) {
-                    if (is_sac) {
-                        job->counts[FAO_GRADE_BRILLIANT]++;
-                    } else if (loss <= -20 || (m.flags & FAO_FLAG_CAPTURE) != 0u) {
-                        job->counts[FAO_GRADE_GREAT]++;
-                    } else {
-                        job->counts[FAO_GRADE_BEST]++;
-                    }
-                } else if (loss <= 25) {
-                    if (is_sac) {
-                        job->counts[FAO_GRADE_TRICKY]++;
-                    } else {
-                        job->counts[FAO_GRADE_BEST]++;
-                    }
-                } else if (loss <= 85) {
-                    job->counts[FAO_GRADE_GOOD]++;
-                } else if (loss <= 150) {
-                    job->counts[FAO_GRADE_TRICKY]++;
-                } else if (loss <= 280) {
-                    job->counts[FAO_GRADE_MISTAKE]++;
-                } else {
-                    job->counts[FAO_GRADE_BLUNDER]++;
-                }
-            } else {
-                job->counts[FAO_GRADE_GOOD]++;
-            }
-        } else {
-            fao_board_make_move(&b, m, &u);
+        fao_grade_t gr = FAO_GRADE_GOOD;
+        if (is_human &&
+            fao_review_grade_move(&b, m, i, 2, 2, &job->stop, &gr, NULL)) {
+            job->counts[gr]++;
         }
+        fao_board_make_move(&b, m, &u);
     }
 
 #ifdef _WIN32
@@ -309,6 +274,7 @@ static void fao_start_bot_turn(fao_game_t *g) {
         return;
     }
     job->board = g->board;
+    fao_build_moves_uci(g, job->moves_uci);
     job->elo = g->bot_elo;
     job->seed = sol_time_ns();
     job->max_ms = FAO_BOT_SEARCH_MS;
@@ -455,8 +421,8 @@ static void fao_game_layout(fao_game_t *g, int32_t win_w, int32_t win_h) {
 
     /* Game-over modal centered over board */
     {
-        int32_t mw = fao_clamp_i32(bsz - 40, 320, 400);
-        int32_t mh = 304;
+        int32_t mw = fao_clamp_i32(bsz - 40, 340, 420);
+        int32_t mh = 342;
         int32_t mx_m = bx + (bsz - mw) / 2;
         int32_t my_m = by + (bsz - mh) / 2;
         int32_t half_w = (mw - 46) / 2;
@@ -729,8 +695,7 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
             sol_rect_t dummy = {0, 0, 0, 0};
             fao_commit_move(g, bm, dummy, false);
             if (!fao_game_is_over(g) &&
-                (fao_color_t)g->board.side == g->human_side &&
-                g->has_premove) {
+                (fao_color_t)g->board.side == g->human_side && g->has_premove) {
                 fao_try_execute_premove(g);
             }
         }
@@ -755,7 +720,7 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
                 res_str = (g->time_loser == g->human_side) ? "Loss" : "Win";
             } else if (g->status == FAO_STATUS_CHECKMATE) {
                 res_str = ((fao_color_t)g->board.side == g->human_side) ? "Loss"
-                                                                         : "Win";
+                                                                        : "Win";
             }
             fao_archive_append(app, bot_name,
                                (g->human_side == FAO_WHITE) ? 'W' : 'B',
@@ -858,7 +823,8 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
         bool hov_rem = sol_rect_contains_point(g->btn_rematch_rect, mx, my);
         sol_spring_retarget(&g->btn_review_sp, hov_rev ? SOL_ANIM_FX16_ONE : 0);
         sol_spring_retarget(&g->btn_newbot_sp, hov_nb ? SOL_ANIM_FX16_ONE : 0);
-        sol_spring_retarget(&g->btn_rematch_sp, hov_rem ? SOL_ANIM_FX16_ONE : 0);
+        sol_spring_retarget(&g->btn_rematch_sp,
+                            hov_rem ? SOL_ANIM_FX16_ONE : 0);
         sol_spring_step(&g->btn_review_sp, app->dt_ms);
         sol_spring_step(&g->btn_newbot_sp, app->dt_ms);
         sol_spring_step(&g->btn_rematch_sp, app->dt_ms);
@@ -1009,8 +975,8 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
 
         if (app->mouse_released && g->dragging) {
             int drop_sq = fao_point_to_sq(g, mx, my);
-            sol_rect_t drag_px = SOL_RECT(mx - g->drag_off_x, my - g->drag_off_y,
-                                          g->sq_px, g->sq_px);
+            sol_rect_t drag_px = SOL_RECT(
+                mx - g->drag_off_x, my - g->drag_off_y, g->sq_px, g->sq_px);
             g->dragging = false;
             if (drop_sq >= 0 && drop_sq != g->drag_sq) {
                 if (human_turn) {
@@ -1073,10 +1039,11 @@ static void fao_render_profile_bar(const fao_game_t *g, fao_app_t *app,
                     side, FAO_KING);
 
     /* Player name */
-    fao_draw_text(cmds, f_bold,
-                  SOL_RECT(avatar_r.x + avatar_r.w + 10, r.y + 5, r.w - 165, 22),
-                  name, 15, active_turn ? SOL_COLOR_WHITE : FAO_TEXT,
-                  SOL_ALIGN_LEFT, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+    fao_draw_text(
+        cmds, f_bold,
+        SOL_RECT(avatar_r.x + avatar_r.w + 10, r.y + 5, r.w - 165, 22), name,
+        15, active_turn ? SOL_COLOR_WHITE : FAO_TEXT, SOL_ALIGN_LEFT,
+        SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
 
     /* Compute material score */
     for (p = 0; p < 5; ++p) {
@@ -1155,15 +1122,14 @@ static void fao_draw_arrow_head(sol_cmd_list_t *cmds, float tx, float ty,
     sol_cmd_draw_line_aa(cmds, (int32_t)bx, (int32_t)by, (int32_t)tx,
                          (int32_t)ty, fao_clamp_i32(sq_px / 10, 4, 9), col);
     sol_cmd_draw_line_aa(cmds, (int32_t)(bx + px * head_hw),
-                         (int32_t)(by + py * head_hw), (int32_t)tx,
-                         (int32_t)ty, 3, col);
+                         (int32_t)(by + py * head_hw), (int32_t)tx, (int32_t)ty,
+                         3, col);
     sol_cmd_draw_line_aa(cmds, (int32_t)(bx - px * head_hw),
-                         (int32_t)(by - py * head_hw), (int32_t)tx,
-                         (int32_t)ty, 3, col);
-    sol_cmd_draw_line_aa(cmds, (int32_t)(bx + px * head_hw),
-                         (int32_t)(by + py * head_hw),
-                         (int32_t)(bx - px * head_hw),
-                         (int32_t)(by - py * head_hw), 3, col);
+                         (int32_t)(by - py * head_hw), (int32_t)tx, (int32_t)ty,
+                         3, col);
+    sol_cmd_draw_line_aa(
+        cmds, (int32_t)(bx + px * head_hw), (int32_t)(by + py * head_hw),
+        (int32_t)(bx - px * head_hw), (int32_t)(by - py * head_hw), 3, col);
 }
 
 static void fao_draw_board_arrow(const fao_game_t *g, sol_cmd_list_t *cmds,
@@ -1243,7 +1209,8 @@ static void fao_draw_board_arrow(const fao_game_t *g, sol_cmd_list_t *cmds,
 }
 
 void fao_game_render(const fao_game_t *g, fao_app_t *app,
-                     const fao_piece_atlas_t *pa, sol_cmd_list_t *cmds) {
+                     const fao_piece_atlas_t *pa, const fao_grade_atlas_t *ga,
+                     sol_cmd_list_t *cmds) {
     sol_font_t *f_bold = fao_bold_font(app);
     sol_font_t *f_ui = fao_ui_font(app);
     sol_font_t *f_mono = fao_mono_font(app);
@@ -1416,9 +1383,10 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
         sol_cmd_fill_rounded_rect_ex(cmds, sb, SOL_CORNERS(16, 16, 16, 16),
                                      SOL_ARGB(200, 18, 22, 34));
         sol_cmd_draw_rounded_rect(cmds, sb, 16, 1, FAO_BORDER);
-        fao_draw_text(cmds, f_bold, SOL_RECT(sb.x + 16, sb.y + 18, sb.w - 32, 30),
-                      "FaOChess", 20, SOL_COLOR_WHITE, SOL_ALIGN_LEFT,
-                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_bold,
+                      SOL_RECT(sb.x + 16, sb.y + 18, sb.w - 32, 30), "FaOChess",
+                      20, SOL_COLOR_WHITE, SOL_ALIGN_LEFT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
 
         fao_render_small_btn(cmds, f_ui, g->btn_new_rect, "New Game",
                              g->btn_new_sp.value_fp16, true, false);
@@ -1428,17 +1396,16 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
                              g->btn_resign_sp.value_fp16, false,
                              fao_game_is_over(g));
 
-        sol_cmd_fill_rect(cmds,
-                          SOL_RECT(sb.x + 16, g->btn_resign_rect.y + 56,
-                                   sb.w - 32, 1),
-                          SOL_ARGB(40, 255, 255, 255));
+        sol_cmd_fill_rect(
+            cmds, SOL_RECT(sb.x + 16, g->btn_resign_rect.y + 56, sb.w - 32, 1),
+            SOL_ARGB(40, 255, 255, 255));
 
         fao_render_small_btn(cmds, f_ui, g->btn_friends_rect, "Friends (Soon)",
                              0, false, true);
         fao_render_small_btn(cmds, f_ui, g->btn_online_rect, "Online (Soon)", 0,
                              false, true);
-        fao_render_small_btn(cmds, f_ui, g->btn_analysis_rect,
-                             "Analysis", 0, false, false);
+        fao_render_small_btn(cmds, f_ui, g->btn_analysis_rect, "Analysis", 0,
+                             false, false);
 
         fao_render_small_btn(cmds, f_ui, g->btn_menu_rect, "Main Menu",
                              g->btn_menu_sp.value_fp16, false, false);
@@ -1590,29 +1557,33 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
     /* Game-over compact modal with live move evaluation summary */
     if (fao_game_is_over(g)) {
         static const char *const k_grade_names[FAO_GRADE_COUNT] = {
-            "Brilliant", "Great", "Best", "Good",
-            "Book", "Tricky", "Mistake", "Blunder"};
+            "Brilliant",  "Great",   "Best",    "Good", "Book",  "Tricky",
+            "Inaccuracy", "Mistake", "Blunder", "Miss", "Forced"};
         static const sol_color_t k_grade_cols[FAO_GRADE_COUNT] = {
-            SOL_RGB(62, 206, 198),  /* Brilliant */
-            SOL_RGB(98, 168, 255),  /* Great */
-            SOL_RGB(118, 214, 148), /* Best */
-            SOL_RGB(152, 202, 162), /* Good */
-            SOL_RGB(196, 168, 120), /* Book */
-            SOL_RGB(238, 186, 86),  /* Tricky */
-            SOL_RGB(240, 146, 78),  /* Mistake */
-            SOL_RGB(235, 92, 98)    /* Blunder */
+            SOL_RGB(38, 218, 224),  /* Brilliant */
+            SOL_RGB(78, 148, 255),  /* Great */
+            SOL_RGB(86, 214, 108),  /* Best */
+            SOL_RGB(122, 198, 128), /* Good */
+            SOL_RGB(224, 198, 72),  /* Book */
+            SOL_RGB(168, 92, 255),  /* Tricky */
+            SOL_RGB(236, 198, 78),  /* Inaccuracy */
+            SOL_RGB(240, 142, 62),  /* Mistake */
+            SOL_RGB(235, 76, 82),   /* Blunder */
+            SOL_RGB(228, 72, 118),  /* Miss */
+            SOL_RGB(182, 188, 198)  /* Forced */
         };
-        static const int k_win_grades[7] = {
-            FAO_GRADE_GOOD, FAO_GRADE_BEST, FAO_GRADE_GREAT,
-            FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY, FAO_GRADE_BOOK,
-            FAO_GRADE_MISTAKE};
-        static const int k_draw_grades[7] = {
-            FAO_GRADE_GOOD, FAO_GRADE_BEST, FAO_GRADE_GREAT,
-            FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY, FAO_GRADE_BLUNDER,
-            FAO_GRADE_MISTAKE};
-        static const int k_loss_grades[5] = {
-            FAO_GRADE_GREAT, FAO_GRADE_BRILLIANT, FAO_GRADE_TRICKY,
-            FAO_GRADE_BLUNDER, FAO_GRADE_MISTAKE};
+        static const int k_win_grades[9] = {
+            FAO_GRADE_BRILLIANT,  FAO_GRADE_GREAT,   FAO_GRADE_BEST,
+            FAO_GRADE_GOOD,       FAO_GRADE_BOOK,    FAO_GRADE_TRICKY,
+            FAO_GRADE_INACCURACY, FAO_GRADE_MISTAKE, FAO_GRADE_MISS};
+        static const int k_draw_grades[9] = {
+            FAO_GRADE_BRILLIANT, FAO_GRADE_GREAT,   FAO_GRADE_BEST,
+            FAO_GRADE_GOOD,      FAO_GRADE_TRICKY,  FAO_GRADE_INACCURACY,
+            FAO_GRADE_MISTAKE,   FAO_GRADE_BLUNDER, FAO_GRADE_MISS};
+        static const int k_loss_grades[8] = {
+            FAO_GRADE_BRILLIANT, FAO_GRADE_GREAT,      FAO_GRADE_BEST,
+            FAO_GRADE_TRICKY,    FAO_GRADE_INACCURACY, FAO_GRADE_MISTAKE,
+            FAO_GRADE_BLUNDER,   FAO_GRADE_MISS};
 
         sol_rect_t mr = g->over_modal_rect;
         const char *title = "Draw";
@@ -1654,12 +1625,14 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
             title = "You won!";
             title_col = SOL_RGB(118, 214, 148);
             grades = k_win_grades;
-            grade_n = 7;
+            grade_n = 9;
         } else if (is_loss) {
             title = "Lose";
             title_col = SOL_RGB(235, 108, 114);
             grades = k_loss_grades;
-            grade_n = 5;
+            grade_n = 8;
+        } else {
+            grade_n = 9;
         }
 
         sol_cmd_fill_rect(cmds, br, SOL_ARGB(145, 8, 10, 18));
@@ -1668,9 +1641,9 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
                                      SOL_ARGB(242, 22, 27, 40));
         sol_cmd_draw_rounded_rect(cmds, mr, 16, 1, FAO_BORDER_HI);
 
-        fao_draw_text(cmds, f_bold, SOL_RECT(mr.x + 18, mr.y + 16, mr.w - 36, 30),
-                      title, 24, title_col, SOL_ALIGN_CENTER,
-                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(
+            cmds, f_bold, SOL_RECT(mr.x + 18, mr.y + 16, mr.w - 36, 30), title,
+            24, title_col, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
         fao_draw_text(cmds, f_ui, SOL_RECT(mr.x + 18, mr.y + 46, mr.w - 36, 20),
                       reason, 13, FAO_TEXT_MUTED, SOL_ALIGN_CENTER,
                       SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
@@ -1693,8 +1666,14 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
                 int cy = mr.y + 86 + (gi / 2) * 24;
                 char cnt_s[16];
                 snprintf(cnt_s, sizeof(cnt_s), "%d", g->review_counts[id]);
-                sol_cmd_fill_circle(cmds, cx + 6, cy + 10, 4, k_grade_cols[id]);
-                fao_draw_text(cmds, f_ui, SOL_RECT(cx + 16, cy, col_w - 42, 20),
+                if (ga != NULL && ga->loaded[id]) {
+                    fao_grade_icons_draw(ga, cmds, SOL_RECT(cx, cy + 1, 18, 18),
+                                         (fao_grade_t)id);
+                } else {
+                    sol_cmd_fill_circle(cmds, cx + 8, cy + 10, 5,
+                                        k_grade_cols[id]);
+                }
+                fao_draw_text(cmds, f_ui, SOL_RECT(cx + 22, cy, col_w - 52, 20),
                               k_grade_names[id], 12, FAO_TEXT, SOL_ALIGN_LEFT,
                               SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
                 fao_draw_text(cmds, f_mono,

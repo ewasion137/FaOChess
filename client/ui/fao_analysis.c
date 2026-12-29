@@ -16,6 +16,7 @@
 #endif
 
 #include "core/fao_bot.h"
+#include "engine/fao_uci.h"
 #include "ui/fao_analysis.h"
 #include "ui/fao_theme.h"
 #include "ui/fao_widgets.h"
@@ -43,6 +44,287 @@ struct fao_ana_job {
     pthread_t thread;
 #endif
 };
+
+struct fao_ana_review_job {
+    fao_move_t moves[FAO_ANALYSIS_MAX_MOVES];
+    int move_count;
+    volatile int stop;
+    volatile int done;
+    volatile int grades[FAO_ANALYSIS_MAX_MOVES];
+    volatile int has_grade[FAO_ANALYSIS_MAX_MOVES];
+#ifdef _WIN32
+    HANDLE thread;
+#else
+    pthread_t thread;
+#endif
+};
+
+static bool fao_ana_is_sac_sf(const fao_board_t *before, fao_move_t m,
+                              int best_cp) {
+    static const int k_v[6] = {100, 320, 330, 500, 900, 0};
+    fao_color_t them = (fao_color_t)(before->side ^ 1);
+    fao_color_t dummy;
+    fao_piece_t moved = FAO_PIECE_NONE;
+    fao_piece_t cap = FAO_PIECE_NONE;
+    int mv, cv = 0;
+    fao_board_t after = *before;
+    fao_undo_t u;
+    fao_move_t reps[256];
+    int nr, i, cheap = 10000;
+
+    if (best_cp < -50 || best_cp > 600) {
+        return false;
+    }
+    fao_board_piece_at(before, m.from, &dummy, &moved);
+    if (moved < FAO_KNIGHT || moved > FAO_QUEEN) {
+        return false;
+    }
+    mv = k_v[moved];
+    if ((m.flags & FAO_FLAG_CAPTURE) != 0u) {
+        fao_board_piece_at(before, m.to, &dummy, &cap);
+        if (cap < 6) {
+            cv = k_v[cap];
+        }
+        if (cv >= mv) {
+            return false;
+        }
+    }
+    if (!fao_board_make_move(&after, m, &u) ||
+        !fao_board_is_square_attacked(&after, m.to, them)) {
+        return false;
+    }
+    nr = fao_gen_legal_moves(&after, reps, 256);
+    for (i = 0; i < nr; ++i) {
+        if (reps[i].to == m.to) {
+            fao_piece_t att = FAO_PIECE_NONE;
+            fao_board_piece_at(&after, reps[i].from, &dummy, &att);
+            if (att < 6 && k_v[att] < cheap) {
+                cheap = k_v[att];
+            }
+        }
+    }
+    return (cheap < mv - cv);
+}
+
+static fao_grade_t fao_ana_classify_sf(const fao_board_t *b, fao_move_t m,
+                                       int ply, int n_legal,
+                                       const fao_uci_result_t *pre,
+                                       int after_cp) {
+    char played[6];
+    bool is_best;
+    double best_w, after_w, sec_w, loss_w;
+
+    if (n_legal == 1) {
+        return FAO_GRADE_FORCED;
+    }
+    fao_move_to_uci(m, played);
+    is_best = (pre->has_best && strcmp(played, pre->best_uci) == 0);
+    if (is_best) {
+        after_cp = pre->best_cp;
+    }
+
+    best_w = fao_cp_to_win_pct(pre->best_cp);
+    after_w = fao_cp_to_win_pct(after_cp);
+    sec_w = pre->has_second ? fao_cp_to_win_pct(pre->second_cp) : best_w;
+    loss_w = best_w - after_w;
+    if (loss_w < 0.0) {
+        loss_w = 0.0;
+    }
+
+    /* Only genuine sound first-2-move openings count as Book */
+    if (ply < 4 && loss_w <= 1.2) {
+        return FAO_GRADE_BOOK;
+    }
+    if (is_best && pre->has_second && (pre->best_cp - pre->second_cp) >= 120 &&
+        fao_ana_is_sac_sf(b, m, pre->best_cp)) {
+        return FAO_GRADE_BRILLIANT;
+    }
+    if (!is_best && (pre->best_cp >= 250 || pre->best_cp >= 24000) &&
+        loss_w >= 16.0) {
+        return FAO_GRADE_MISS;
+    }
+    if ((after_cp <= -24000 && pre->best_cp > -24000) || loss_w >= 20.0) {
+        return FAO_GRADE_BLUNDER;
+    }
+    if (loss_w >= 10.0) {
+        return FAO_GRADE_MISTAKE;
+    }
+    if (loss_w >= 5.0) {
+        return FAO_GRADE_INACCURACY;
+    }
+    if (is_best && pre->has_second && best_w >= 35.0 && pre->second_cp < 500 &&
+        (best_w - sec_w) >= 12.0) {
+        return FAO_GRADE_GREAT;
+    }
+    if (is_best || loss_w <= 1.5) {
+        return FAO_GRADE_BEST;
+    }
+    return FAO_GRADE_GOOD;
+}
+
+static void fao_ana_run_review(fao_ana_review_job_t *rjob) {
+    fao_uci_t *sf = fao_uci_open();
+    fao_board_t b;
+    int i;
+
+    if (sf != NULL) {
+        fao_uci_result_t prev_res = {0};
+        fao_uci_result_t cur_res = {0};
+        char hist_uci[FAO_MAX_UCI_STR];
+        size_t hlen = 0;
+
+        fao_uci_set_multipv(sf, 2);
+        fao_uci_set_elo(sf, 4000);
+        hist_uci[0] = '\0';
+        fao_board_startpos(&b);
+
+        if (rjob->move_count > 0 && !rjob->stop) {
+            fao_uci_analyze(sf, hist_uci, 12, 0u, &rjob->stop, &prev_res);
+        }
+
+        for (i = 0; i < rjob->move_count && !rjob->stop; ++i) {
+            fao_move_t m = rjob->moves[i];
+            fao_move_t legal[256];
+            int n_legal = fao_gen_legal_moves(&b, legal, 256);
+            fao_board_t before = b;
+            fao_undo_t u;
+            char tok[6];
+            size_t tlen;
+            int after_cp = 0;
+            fao_grade_t gr;
+
+            fao_move_to_uci(m, tok);
+            tlen = strlen(tok);
+            if (hlen + tlen + 2 < sizeof(hist_uci)) {
+                if (hlen > 0) {
+                    hist_uci[hlen++] = ' ';
+                }
+                memcpy(hist_uci + hlen, tok, tlen);
+                hlen += tlen;
+                hist_uci[hlen] = '\0';
+            }
+            fao_board_make_move(&b, m, &u);
+
+            if (fao_gen_legal_moves(&b, legal, 256) == 0) {
+                after_cp =
+                    fao_board_in_check(&b, (fao_color_t)b.side) ? 25000 : 0;
+                memset(&cur_res, 0, sizeof(cur_res));
+            } else if (fao_uci_analyze(sf, hist_uci, 12, 0u, &rjob->stop,
+                                       &cur_res)) {
+                after_cp = -cur_res.best_cp;
+            } else {
+                break;
+            }
+
+            gr = fao_ana_classify_sf(&before, m, i, n_legal, &prev_res,
+                                     after_cp);
+#ifdef _WIN32
+            InterlockedExchange((volatile LONG *)&rjob->grades[i], (LONG)gr);
+            InterlockedExchange((volatile LONG *)&rjob->has_grade[i], 1L);
+#else
+            __atomic_store_n(&rjob->grades[i], (int)gr, __ATOMIC_RELEASE);
+            __atomic_store_n(&rjob->has_grade[i], 1, __ATOMIC_RELEASE);
+#endif
+            prev_res = cur_res;
+        }
+        fao_uci_close(sf);
+    } else {
+        fao_board_startpos(&b);
+        for (i = 0; i < rjob->move_count && !rjob->stop; ++i) {
+            fao_move_t m = rjob->moves[i];
+            fao_undo_t u;
+            fao_grade_t gr = FAO_GRADE_GOOD;
+            if (fao_review_grade_move(&b, m, i, 2, 2, &rjob->stop, &gr, NULL)) {
+#ifdef _WIN32
+                InterlockedExchange((volatile LONG *)&rjob->grades[i],
+                                    (LONG)gr);
+                InterlockedExchange((volatile LONG *)&rjob->has_grade[i], 1L);
+#else
+                __atomic_store_n(&rjob->grades[i], (int)gr, __ATOMIC_RELEASE);
+                __atomic_store_n(&rjob->has_grade[i], 1, __ATOMIC_RELEASE);
+#endif
+            }
+            fao_board_make_move(&b, m, &u);
+        }
+    }
+
+#ifdef _WIN32
+    InterlockedExchange((volatile LONG *)&rjob->done, 1L);
+#else
+    __atomic_store_n(&rjob->done, 1, __ATOMIC_RELEASE);
+#endif
+}
+
+#ifdef _WIN32
+static DWORD WINAPI fao_ana_review_thread_fn(LPVOID param) {
+    fao_ana_run_review((fao_ana_review_job_t *)param);
+    return 0;
+}
+#else
+static void *fao_ana_review_thread_fn(void *param) {
+    fao_ana_run_review((fao_ana_review_job_t *)param);
+    return NULL;
+}
+#endif
+
+static void fao_ana_stop_review(fao_analysis_t *a) {
+    fao_ana_review_job_t *rjob = a->review_job;
+    if (rjob == NULL) {
+        return;
+    }
+    rjob->stop = 1;
+#ifdef _WIN32
+    if (rjob->thread != NULL) {
+        WaitForSingleObject(rjob->thread, INFINITE);
+        CloseHandle(rjob->thread);
+    }
+#else
+    pthread_join(rjob->thread, NULL);
+#endif
+    free(rjob);
+    a->review_job = NULL;
+}
+
+static void fao_ana_start_review(fao_analysis_t *a) {
+    fao_ana_review_job_t *rjob;
+    int i;
+    fao_ana_stop_review(a);
+    memset(a->grade_counts, 0, sizeof(a->grade_counts));
+    a->review_done = false;
+    for (i = 0; i < a->move_count; ++i) {
+        a->moves[i].has_grade = false;
+    }
+    if (a->move_count <= 0) {
+        a->review_done = true;
+        return;
+    }
+    rjob = (fao_ana_review_job_t *)calloc(1, sizeof(*rjob));
+    if (rjob == NULL) {
+        a->review_done = true;
+        return;
+    }
+    rjob->move_count = a->move_count;
+    for (i = 0; i < a->move_count; ++i) {
+        rjob->moves[i] = a->moves[i].move;
+    }
+#ifdef _WIN32
+    rjob->thread =
+        CreateThread(NULL, 0, fao_ana_review_thread_fn, rjob, 0, NULL);
+    if (rjob->thread == NULL) {
+        free(rjob);
+        a->review_done = true;
+        return;
+    }
+#else
+    if (pthread_create(&rjob->thread, NULL, fao_ana_review_thread_fn, rjob) !=
+        0) {
+        free(rjob);
+        a->review_done = true;
+        return;
+    }
+#endif
+    a->review_job = rjob;
+}
 
 static uint32_t fao_pack_move(fao_move_t m) {
     return (uint32_t)m.from | ((uint32_t)m.to << 8) |
@@ -88,7 +370,8 @@ static void fao_ana_run_search(fao_ana_job_t *job) {
             uint32_t packed = fao_pack_move(bm);
 #ifdef _WIN32
             InterlockedExchange((volatile LONG *)&job->white_cp, (LONG)wcp);
-            InterlockedExchange((volatile LONG *)&job->best_packed, (LONG)packed);
+            InterlockedExchange((volatile LONG *)&job->best_packed,
+                                (LONG)packed);
             InterlockedExchange((volatile LONG *)&job->has_best, 1L);
             InterlockedExchange((volatile LONG *)&job->depth, (LONG)d);
 #else
@@ -210,6 +493,7 @@ static bool fao_parse_uci_token(const fao_board_t *b, const char *tok,
 }
 
 void fao_analysis_shutdown(fao_analysis_t *a) {
+    fao_ana_stop_review(a);
     fao_ana_stop_job(a);
     a->initialized = false;
 }
@@ -218,6 +502,7 @@ void fao_analysis_start(fao_analysis_t *a, const char *title,
                         const char *moves_uci, bool flipped) {
     fao_board_t tmp;
 
+    fao_ana_stop_review(a);
     fao_ana_stop_job(a);
     memset(a, 0, sizeof(*a));
     a->initialized = true;
@@ -263,6 +548,7 @@ void fao_analysis_start(fao_analysis_t *a, const char *title,
 
     a->cursor = 0;
     fao_ana_rebuild_board(a);
+    fao_ana_start_review(a);
 }
 
 static void fao_ana_layout(fao_analysis_t *a, int32_t win_w, int32_t win_h) {
@@ -380,6 +666,7 @@ static bool fao_ana_try_move(fao_analysis_t *a, int from_sq, int to_sq) {
     a->cursor++;
     a->move_count = a->cursor;
     fao_ana_rebuild_board(a);
+    fao_ana_start_review(a);
     return true;
 }
 
@@ -395,15 +682,55 @@ bool fao_analysis_update(fao_analysis_t *a, fao_app_t *app) {
 
     fao_ana_layout(a, app->win_w, app->win_h);
 
+    /* Pull live per-move grades from background review thread */
+    if (a->review_job != NULL) {
+        int gi;
+        int done_f;
+        memset(a->grade_counts, 0, sizeof(a->grade_counts));
+        for (gi = 0; gi < a->move_count; ++gi) {
+            int hg;
+            int grv;
+#ifdef _WIN32
+            hg = (int)InterlockedCompareExchange(
+                (volatile LONG *)&a->review_job->has_grade[gi], 0L, 0L);
+            grv = (int)InterlockedCompareExchange(
+                (volatile LONG *)&a->review_job->grades[gi], 0L, 0L);
+#else
+            hg = __atomic_load_n(&a->review_job->has_grade[gi],
+                                 __ATOMIC_ACQUIRE);
+            grv = __atomic_load_n(&a->review_job->grades[gi], __ATOMIC_ACQUIRE);
+#endif
+            if (hg && grv >= 0 && grv < FAO_GRADE_COUNT) {
+                a->moves[gi].has_grade = true;
+                a->moves[gi].grade = (fao_grade_t)grv;
+                a->grade_counts[grv]++;
+            }
+        }
+#ifdef _WIN32
+        done_f = (int)InterlockedCompareExchange(
+            (volatile LONG *)&a->review_job->done, 0L, 0L);
+#else
+        done_f = __atomic_load_n(&a->review_job->done, __ATOMIC_ACQUIRE);
+#endif
+        if (done_f) {
+            fao_ana_stop_review(a);
+            a->review_done = true;
+        }
+    }
+
     /* Pull live infinite engine results */
     if (a->job != NULL) {
         int wcp, d, hb;
         uint32_t packed;
 #ifdef _WIN32
-        wcp = (int)InterlockedCompareExchange((volatile LONG *)&a->job->white_cp, 0L, 0L);
-        d = (int)InterlockedCompareExchange((volatile LONG *)&a->job->depth, 0L, 0L);
-        hb = (int)InterlockedCompareExchange((volatile LONG *)&a->job->has_best, 0L, 0L);
-        packed = (uint32_t)InterlockedCompareExchange((volatile LONG *)&a->job->best_packed, 0L, 0L);
+        wcp = (int)InterlockedCompareExchange(
+            (volatile LONG *)&a->job->white_cp, 0L, 0L);
+        d = (int)InterlockedCompareExchange((volatile LONG *)&a->job->depth, 0L,
+                                            0L);
+        hb = (int)InterlockedCompareExchange((volatile LONG *)&a->job->has_best,
+                                             0L, 0L);
+        packed = (uint32_t)InterlockedCompareExchange(
+            (volatile LONG *)&a->job->best_packed, 0L, 0L);
 #else
         wcp = __atomic_load_n(&a->job->white_cp, __ATOMIC_ACQUIRE);
         d = __atomic_load_n(&a->job->depth, __ATOMIC_ACQUIRE);
@@ -490,7 +817,8 @@ bool fao_analysis_update(fao_analysis_t *a, fao_app_t *app) {
         }
 
         /* Clicking a move inside the move list */
-        if (sol_rect_contains_point(a->list_rect, mx, my) && a->move_count > 0) {
+        if (sol_rect_contains_point(a->list_rect, mx, my) &&
+            a->move_count > 0) {
             int max_rows = (a->list_rect.h - 20) / 24;
             int total_rows = (a->move_count + 1) / 2;
             int start_row = 0;
@@ -506,7 +834,7 @@ bool fao_analysis_update(fao_analysis_t *a, fao_app_t *app) {
             row_hit = (my - (a->list_rect.y + 10)) / 24;
             if (row_hit >= 0 && start_row + row_hit < total_rows) {
                 int r_i = start_row + row_hit;
-                if (mx < a->list_rect.x + 128) {
+                if (mx < a->list_rect.x + 124) {
                     idx = r_i * 2 + 1;
                 } else {
                     idx = r_i * 2 + 2;
@@ -591,12 +919,11 @@ static void fao_ana_draw_arrow_head(sol_cmd_list_t *cmds, float tx, float ty,
     int s;
     for (s = 0; s <= 10; ++s) {
         float t = (float)s / 10.0f;
-        sol_cmd_draw_line_aa(cmds,
-                             (int32_t)(tx + ((bx + px * head_hw * t) - tx) * 0.99f),
-                             (int32_t)(ty + ((by + py * head_hw * t) - ty) * 0.99f),
-                             (int32_t)(tx + ((bx - px * head_hw * t) - tx) * 0.99f),
-                             (int32_t)(ty + ((by - py * head_hw * t) - ty) * 0.99f),
-                             3, col);
+        sol_cmd_draw_line_aa(
+            cmds, (int32_t)(tx + ((bx + px * head_hw * t) - tx) * 0.99f),
+            (int32_t)(ty + ((by + py * head_hw * t) - ty) * 0.99f),
+            (int32_t)(tx + ((bx - px * head_hw * t) - tx) * 0.99f),
+            (int32_t)(ty + ((by - py * head_hw * t) - ty) * 0.99f), 3, col);
     }
     sol_cmd_draw_line_aa(cmds, (int32_t)bx, (int32_t)by, (int32_t)tx,
                          (int32_t)ty, fao_clamp_i32(sq_px / 10, 4, 8), col);
@@ -648,7 +975,8 @@ static void fao_format_eval(int cp, char out[20]) {
 }
 
 void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
-                         const fao_piece_atlas_t *pa, sol_cmd_list_t *cmds) {
+                         const fao_piece_atlas_t *pa,
+                         const fao_grade_atlas_t *ga, sol_cmd_list_t *cmds) {
     sol_font_t *f_bold = fao_bold_font(app);
     sol_font_t *f_ui = fao_ui_font(app);
     sol_font_t *f_mono = fao_mono_font(app);
@@ -674,9 +1002,10 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
         sol_cmd_fill_rounded_rect_ex(cmds, sb, SOL_CORNERS(16, 16, 16, 16),
                                      SOL_ARGB(200, 18, 22, 34));
         sol_cmd_draw_rounded_rect(cmds, sb, 16, 1, FAO_BORDER);
-        fao_draw_text(cmds, f_bold, SOL_RECT(sb.x + 16, sb.y + 18, sb.w - 32, 30),
-                      "Analysis", 20, SOL_COLOR_WHITE, SOL_ALIGN_LEFT,
-                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_bold,
+                      SOL_RECT(sb.x + 16, sb.y + 18, sb.w - 32, 30), "Analysis",
+                      20, SOL_COLOR_WHITE, SOL_ALIGN_LEFT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
         fao_render_small_btn(cmds, f_ui, a->btn_flip_rect, "Flip Board",
                              a->btn_flip_sp.value_fp16, false, false);
         fao_render_small_btn(cmds, f_ui, a->btn_menu_rect, "Main Menu",
@@ -724,9 +1053,9 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
             bool is_last =
                 a->has_last && (s_idx == a->last_from || s_idx == a->last_to);
             sol_rect_t sr = SOL_RECT(br.x + col * sq, br.y + row * sq, sq, sq);
-            sol_color_t sc = light
-                                 ? (is_last ? FAO_ANA_SQ_LAST_L : FAO_ANA_SQ_LIGHT)
-                                 : (is_last ? FAO_ANA_SQ_LAST_D : FAO_ANA_SQ_DARK);
+            sol_color_t sc =
+                light ? (is_last ? FAO_ANA_SQ_LAST_L : FAO_ANA_SQ_LIGHT)
+                      : (is_last ? FAO_ANA_SQ_LAST_D : FAO_ANA_SQ_DARK);
             sol_cmd_fill_rect(cmds, sr, sc);
             if (s_idx == a->selected_sq) {
                 sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_SEL);
@@ -767,6 +1096,17 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
         }
     }
 
+    /* Grade badge on the destination square of the active move */
+    if (a->has_last && a->cursor > 0 && a->cursor <= a->move_count &&
+        a->moves[a->cursor - 1].has_grade) {
+        sol_rect_t tr;
+        int32_t bsz = fao_clamp_i32(sq / 3, 18, 28);
+        fao_ana_sq_to_rect(a, a->last_to, &tr);
+        fao_grade_icons_draw(ga, cmds,
+                             SOL_RECT(tr.x + sq - bsz + 2, tr.y - 2, bsz, bsz),
+                             a->moves[a->cursor - 1].grade);
+    }
+
     /* Best move arrow from infinite engine */
     if (a->has_best) {
         fao_ana_draw_arrow(a, cmds, a->best_move.from, a->best_move.to,
@@ -801,8 +1141,8 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
         sol_cmd_draw_rounded_rect(cmds, SOL_RECT(px, py, pw, 66), 12, 1,
                                   FAO_BORDER);
         fao_draw_text(cmds, f_bold, SOL_RECT(px + 14, py + 8, pw - 28, 22),
-                      a->title, 14, FAO_TEXT, SOL_ALIGN_LEFT,
-                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+                      a->title, 14, FAO_TEXT, SOL_ALIGN_LEFT, SOL_VALIGN_MIDDLE,
+                      SOL_WRAP_NONE);
         if (a->has_best) {
             snprintf(line_s, sizeof(line_s), "Eval %s  |  d%d  |  Best: %s",
                      eval_s, a->eval_depth, a->best_san);
@@ -836,28 +1176,38 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
                 int wi = r_i * 2;
                 int bi = wi + 1;
                 snprintf(num, sizeof(num), "%d.", r_i + 1);
-                fao_draw_text(cmds, f_mono, SOL_RECT(lr.x + 12, ry, 34, 22),
+                fao_draw_text(cmds, f_mono, SOL_RECT(lr.x + 10, ry, 28, 22),
                               num, 12, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
                               SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
                 if (a->cursor == wi + 1) {
                     sol_cmd_fill_rounded_rect_ex(
-                        cmds, SOL_RECT(lr.x + 48, ry + 1, 74, 20),
+                        cmds, SOL_RECT(lr.x + 38, ry + 1, 84, 20),
                         SOL_CORNERS(6, 6, 6, 6), SOL_ARGB(120, 98, 148, 255));
                 }
-                fao_draw_text(cmds, f_mono, SOL_RECT(lr.x + 52, ry, 68, 22),
+                if (a->moves[wi].has_grade) {
+                    fao_grade_icons_draw(ga, cmds,
+                                         SOL_RECT(lr.x + 40, ry + 3, 16, 16),
+                                         a->moves[wi].grade);
+                }
+                fao_draw_text(cmds, f_mono, SOL_RECT(lr.x + 59, ry, 62, 22),
                               a->moves[wi].san, 13, FAO_TEXT, SOL_ALIGN_LEFT,
                               SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
                 if (bi < a->move_count) {
                     if (a->cursor == bi + 1) {
                         sol_cmd_fill_rounded_rect_ex(
-                            cmds, SOL_RECT(lr.x + 126, ry + 1, 74, 20),
+                            cmds, SOL_RECT(lr.x + 126, ry + 1, 84, 20),
                             SOL_CORNERS(6, 6, 6, 6),
                             SOL_ARGB(120, 98, 148, 255));
                     }
-                    fao_draw_text(cmds, f_mono, SOL_RECT(lr.x + 130, ry, 68, 22),
-                                  a->moves[bi].san, 13, FAO_TEXT,
-                                  SOL_ALIGN_LEFT, SOL_VALIGN_MIDDLE,
-                                  SOL_WRAP_NONE);
+                    if (a->moves[bi].has_grade) {
+                        fao_grade_icons_draw(
+                            ga, cmds, SOL_RECT(lr.x + 128, ry + 3, 16, 16),
+                            a->moves[bi].grade);
+                    }
+                    fao_draw_text(
+                        cmds, f_mono, SOL_RECT(lr.x + 147, ry, 62, 22),
+                        a->moves[bi].san, 13, FAO_TEXT, SOL_ALIGN_LEFT,
+                        SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
                 }
             }
         }
