@@ -8,6 +8,7 @@
 
 #include "core/fao_board.h"
 #include "fao_app.h"
+#include "ui/fao_grade_icons.h"
 #include "ui/fao_pieces.h"
 
 #define FAO_ANALYSIS_MAX_MOVES 512
@@ -16,6 +17,8 @@
 typedef struct fao_ana_entry {
     fao_move_t move;
     char san[12];
+    bool has_grade;
+    fao_grade_t grade;
 } fao_ana_entry_t;
 
 typedef struct fao_ana_arrow {
@@ -24,6 +27,7 @@ typedef struct fao_ana_arrow {
 } fao_ana_arrow_t;
 
 typedef struct fao_ana_job fao_ana_job_t;
+typedef struct fao_ana_review_job fao_ana_review_job_t;
 
 typedef struct fao_analysis {
     bool initialized;
@@ -58,6 +62,11 @@ typedef struct fao_analysis {
     bool rdrag_active;
     int rdrag_from;
 
+    /* Per-move review worker (runs for any game opened from archive) */
+    fao_ana_review_job_t *review_job;
+    int grade_counts[FAO_GRADE_COUNT];
+    bool review_done;
+
     /* Infinite engine worker */
     fao_ana_job_t *job;
     int eval_white_cp;
@@ -90,6 +99,7 @@ void fao_analysis_start(fao_analysis_t *a, const char *title,
 void fao_analysis_shutdown(fao_analysis_t *a);
 bool fao_analysis_update(fao_analysis_t *a, fao_app_t *app);
 void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
-                         const fao_piece_atlas_t *pa, sol_cmd_list_t *cmds);
+                         const fao_piece_atlas_t *pa,
+                         const fao_grade_atlas_t *ga, sol_cmd_list_t *cmds);
 
 #endif /* FAO_ANALYSIS_H */

@@ -11,6 +11,7 @@
 #include "sol_gpu.h"
 #include "ui/fao_analysis.h"
 #include "ui/fao_game.h"
+#include "ui/fao_grade_icons.h"
 #include "ui/fao_menu.h"
 #include "ui/fao_pieces.h"
 #include "ui/fao_widgets.h"
@@ -71,6 +72,7 @@ int main(void) {
     sol_cmd_list_t cmds;
     fao_app_t app;
     fao_piece_atlas_t pieces;
+    fao_grade_atlas_t grade_icons;
     fao_game_t game;
     fao_analysis_t analysis;
     fao_screen_t prev_screen = FAO_SCREEN_MENU;
@@ -108,6 +110,7 @@ int main(void) {
         fao_app_init(&app, w, h, gpu);
     }
     fao_pieces_load(&pieces);
+    fao_grade_icons_load(&grade_icons);
     memset(&game, 0, sizeof(game));
     memset(&analysis, 0, sizeof(analysis));
 
@@ -239,9 +242,9 @@ int main(void) {
         sol_cmd_list_reset(&cmds);
         fao_render_background(&app, &cmds);
         if (app.screen == FAO_SCREEN_GAME_PLACEHOLDER) {
-            fao_game_render(&game, &app, &pieces, &cmds);
+            fao_game_render(&game, &app, &pieces, &grade_icons, &cmds);
         } else if (app.screen == FAO_SCREEN_ANALYSIS) {
-            fao_analysis_render(&analysis, &app, &pieces, &cmds);
+            fao_analysis_render(&analysis, &app, &pieces, &grade_icons, &cmds);
         } else {
             fao_menu_render(&app, &cmds);
         }
@@ -262,6 +265,7 @@ int main(void) {
 
     fao_analysis_shutdown(&analysis);
     fao_game_shutdown(&game);
+    fao_grade_icons_destroy(&grade_icons);
     fao_pieces_destroy(&pieces);
     fao_app_destroy(&app);
     sol_cmd_list_destroy(&cmds);

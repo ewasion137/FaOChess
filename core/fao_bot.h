@@ -22,5 +22,11 @@ bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
                           int *out_score_cp, fao_move_t *out_best_move);
 
 int fao_bot_static_eval(const fao_board_t *b);
+/* Returns best move + score and 2nd-best move + score (for move grading). */
+bool fao_bot_search_top2(const fao_board_t *b, int depth, int qdepth,
+                         uint32_t max_ms, const volatile int *stop_flag,
+                         int *out_best_cp, fao_move_t *out_best_move,
+                         int *out_second_cp, fao_move_t *out_second_move,
+                         bool *out_has_second);
 
 #endif /* FAO_BOT_H */

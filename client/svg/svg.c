@@ -15,6 +15,7 @@
 #define SVG_MAX_GRADS 32
 #define SVG_MAX_DEFS 64
 #define SVG_DEFAULT_SCRATCH (512u * 1024u)
+#define SVG_MAX_STOPS 8
 
 typedef struct svg_mat {
     double a, b, c, d, e, f;
@@ -35,11 +36,24 @@ typedef struct svg_style {
 
     double opacity;
     svg_mat_t xform;
+    int fill_grad_idx; /* -1 if solid */
 } svg_style_t;
+
+typedef struct svg_grad_stop {
+    double offset;
+    sol_color_t color;
+} svg_grad_stop_t;
 
 typedef struct svg_grad {
     char id[64];
-    sol_color_t color;
+    char href[64];
+    bool is_radial;
+    bool user_space;
+    double x1, y1, x2, y2;
+    double cx, cy, r;
+    svg_mat_t xform;
+    svg_grad_stop_t stops[SVG_MAX_STOPS];
+    int stop_count;
     bool valid;
 } svg_grad_t;
 
@@ -442,7 +456,9 @@ static bool svg_parse_color(const svg_ctx_t *ctx, const char *val, size_t len,
             for (i = 0; i < ctx->grad_count; ++i) {
                 if (ctx->grads[i].valid &&
                     svg_streq_ci(id_start, id_len, ctx->grads[i].id)) {
-                    *out_col = ctx->grads[i].color;
+                    *out_col = (ctx->grads[i].stop_count > 0)
+                                   ? ctx->grads[i].stops[0].color
+                                   : SOL_RGB(200, 200, 200);
                     return true;
                 }
             }
@@ -510,6 +526,35 @@ static bool svg_parse_color(const svg_ctx_t *ctx, const char *val, size_t len,
     return false;
 }
 
+static int svg_find_grad(const svg_ctx_t *ctx, const char *val, size_t len) {
+    const char *p;
+    const char *end;
+    const char *id_start;
+    size_t id_len = 0u;
+    int i;
+    if (len < 5u || !svg_streq_ci(val, 4u, "url(")) {
+        return -1;
+    }
+    p = val + 4;
+    end = val + len;
+    while (p < end && (*p == ' ' || *p == '\'' || *p == '"' || *p == '#')) {
+        p++;
+    }
+    id_start = p;
+    while (p < end && *p != ')' && *p != '\'' && *p != '"' &&
+           !svg_is_space(*p)) {
+        p++;
+        id_len++;
+    }
+    for (i = 0; i < ctx->grad_count; ++i) {
+        if (ctx->grads[i].valid &&
+            svg_streq_ci(id_start, id_len, ctx->grads[i].id)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void svg_apply_kv(svg_ctx_t *ctx, svg_style_t *st, const char *k,
                          size_t klen, const char *v, size_t vlen) {
     bool is_none = false;
@@ -517,9 +562,17 @@ static void svg_apply_kv(svg_ctx_t *ctx, svg_style_t *st, const char *k,
     double num = 0.0;
 
     if (svg_streq_ci(k, klen, "fill")) {
-        if (svg_parse_color(ctx, v, vlen, &is_none, &col)) {
+        int gi = svg_find_grad(ctx, v, vlen);
+        if (gi >= 0) {
+            st->has_fill = true;
+            st->fill_grad_idx = gi;
+            st->fill = (ctx->grads[gi].stop_count > 0)
+                           ? ctx->grads[gi].stops[0].color
+                           : SOL_RGB(200, 200, 200);
+        } else if (svg_parse_color(ctx, v, vlen, &is_none, &col)) {
             st->has_fill = !is_none;
             st->fill = col;
+            st->fill_grad_idx = -1;
         }
     } else if (svg_streq_ci(k, klen, "stroke")) {
         if (svg_parse_color(ctx, v, vlen, &is_none, &col)) {
@@ -770,6 +823,8 @@ static void svg_arc_to_cubics(const svg_ctx_t *ctx, sol_path_t *path, double x1,
  * ============================================================================
  */
 
+static sol_color_t svg_sample_grad(const svg_grad_t *gr, double t);
+
 static void svg_flush_path(const svg_ctx_t *ctx, const sol_path_t *path) {
     const svg_style_t *st = &ctx->stack[ctx->depth];
     if (path->oom || path->subpaths == NULL) {
@@ -777,11 +832,98 @@ static void svg_flush_path(const svg_ctx_t *ctx, const sol_path_t *path) {
     }
 
     if (st->has_fill) {
-        sol_color_t fc =
-            svg_apply_alpha(st->fill, st->fill_opacity * st->opacity);
-        if (SOL_COLOR_A(fc) > 0u) {
-            sol_fill_path(ctx->dst, path, st->fill_rule, fc, ctx->scratch,
-                          true);
+        if (st->fill_grad_idx >= 0 && st->fill_grad_idx < ctx->grad_count &&
+            ctx->grads[st->fill_grad_idx].stop_count > 0) {
+            const svg_grad_t *gr = &ctx->grads[st->fill_grad_idx];
+            int32_t w = ctx->dst->width;
+            int32_t h = ctx->dst->height;
+            uint32_t *mpx =
+                (uint32_t *)calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+            if (mpx != NULL) {
+                sol_surface_t mask_s;
+                double gx1, gy1, gx2, gy2, dx, dy, len2;
+                int32_t y, x;
+                sol_surface_init(&mask_s, mpx, w, h, w);
+                sol_fill_path(&mask_s, path, st->fill_rule, SOL_COLOR_WHITE,
+                              ctx->scratch, true);
+
+                if (gr->user_space) {
+                    const svg_mat_t *gm = &gr->xform;
+                    const svg_mat_t *em = &st->xform;
+                    double tx1 = gm->a * gr->x1 + gm->c * gr->y1 + gm->e;
+                    double ty1 = gm->b * gr->x1 + gm->d * gr->y1 + gm->f;
+                    double tx2 = gm->a * gr->x2 + gm->c * gr->y2 + gm->e;
+                    double ty2 = gm->b * gr->x2 + gm->d * gr->y2 + gm->f;
+                    gx1 = ((em->a * tx1 + em->c * ty1 + em->e) - ctx->vb_x) *
+                              ctx->base_scale +
+                          ctx->off_x;
+                    gy1 = ((em->b * tx1 + em->d * ty1 + em->f) - ctx->vb_y) *
+                              ctx->base_scale +
+                          ctx->off_y;
+                    gx2 = ((em->a * tx2 + em->c * ty2 + em->e) - ctx->vb_x) *
+                              ctx->base_scale +
+                          ctx->off_x;
+                    gy2 = ((em->b * tx2 + em->d * ty2 + em->f) - ctx->vb_y) *
+                              ctx->base_scale +
+                          ctx->off_y;
+                } else {
+                    gx1 = gr->x1 * (double)w;
+                    gy1 = gr->y1 * (double)h;
+                    gx2 = gr->x2 * (double)w;
+                    gy2 = gr->y2 * (double)h;
+                }
+                dx = gx2 - gx1;
+                dy = gy2 - gy1;
+                len2 = dx * dx + dy * dy;
+
+                for (y = 0; y < h; ++y) {
+                    uint32_t *drow =
+                        ctx->dst->pixels + (size_t)y * (size_t)ctx->dst->stride;
+                    const uint32_t *mrow = mpx + (size_t)y * (size_t)w;
+                    for (x = 0; x < w; ++x) {
+                        uint8_t ma = SOL_COLOR_A(mrow[x]);
+                        double t = 0.0;
+                        sol_color_t gc;
+                        if (ma == 0u) {
+                            continue;
+                        }
+                        if (gr->is_radial) {
+                            double rx =
+                                (double)x -
+                                (gr->user_space ? gx1 : gr->cx * (double)w);
+                            double ry =
+                                (double)y -
+                                (gr->user_space ? gy1 : gr->cy * (double)h);
+                            double rad =
+                                gr->r *
+                                (gr->user_space ? ctx->base_scale : (double)w);
+                            t = (rad > 1e-4) ? (sqrt(rx * rx + ry * ry) / rad)
+                                             : 0.0;
+                        } else if (len2 > 1e-4) {
+                            t = (((double)x - gx1) * dx +
+                                 ((double)y - gy1) * dy) /
+                                len2;
+                        }
+                        if (t < 0.0)
+                            t = 0.0;
+                        if (t > 1.0)
+                            t = 1.0;
+                        gc = svg_sample_grad(gr, t);
+                        gc = svg_apply_alpha(gc, ((double)ma / 255.0) *
+                                                     st->fill_opacity *
+                                                     st->opacity);
+                        drow[x] = sol_color_blend(drow[x], gc);
+                    }
+                }
+                free(mpx);
+            }
+        } else {
+            sol_color_t fc =
+                svg_apply_alpha(st->fill, st->fill_opacity * st->opacity);
+            if (SOL_COLOR_A(fc) > 0u) {
+                sol_fill_path(ctx->dst, path, st->fill_rule, fc, ctx->scratch,
+                              true);
+            }
         }
     }
 
@@ -798,6 +940,31 @@ static void svg_flush_path(const svg_ctx_t *ctx, const sol_path_t *path) {
                             sc, ctx->scratch);
         }
     }
+}
+
+static sol_color_t svg_sample_grad(const svg_grad_t *gr, double t) {
+    int i;
+    if (gr->stop_count <= 0) {
+        return SOL_RGB(200, 200, 200);
+    }
+    if (gr->stop_count == 1 || t <= gr->stops[0].offset) {
+        return gr->stops[0].color;
+    }
+    if (t >= gr->stops[gr->stop_count - 1].offset) {
+        return gr->stops[gr->stop_count - 1].color;
+    }
+    for (i = 0; i + 1 < gr->stop_count; ++i) {
+        double o0 = gr->stops[i].offset;
+        double o1 = gr->stops[i + 1].offset;
+        if (t >= o0 && t <= o1) {
+            double span = o1 - o0;
+            uint8_t u =
+                (span > 1e-6) ? svg_clamp_u8(((t - o0) / span) * 255.0) : 255u;
+            return sol_color_lerp(gr->stops[i].color, gr->stops[i + 1].color,
+                                  u);
+        }
+    }
+    return gr->stops[gr->stop_count - 1].color;
 }
 
 static void svg_exec_path_data(const svg_ctx_t *ctx, const char *d,
@@ -1412,6 +1579,7 @@ static void svg_walk_range(svg_ctx_t *ctx, const char *p, const char *end,
             svg_streq_ci(tag_name, tag_len, "radialGradient")) {
             const svg_attr_t *id_a = svg_find_attr(attrs, n_attrs, "id");
             const char *close_p = gt + 1;
+            bool is_rad = svg_streq_ci(tag_name, tag_len, "radialGradient");
             if (!self_close) {
                 char tbuf[32];
                 svg_copy_str(tbuf, sizeof(tbuf), tag_name, tag_len);
@@ -1419,12 +1587,42 @@ static void svg_walk_range(svg_ctx_t *ctx, const char *p, const char *end,
             }
             if (id_a != NULL && ctx->grad_count < SVG_MAX_GRADS) {
                 svg_grad_t *gr = &ctx->grads[ctx->grad_count];
+                const svg_attr_t *href_a =
+                    svg_find_attr(attrs, n_attrs, "href");
+                const svg_attr_t *units_a =
+                    svg_find_attr(attrs, n_attrs, "gradientUnits");
+                const svg_attr_t *gt_a =
+                    svg_find_attr(attrs, n_attrs, "gradientTransform");
                 const char *sp = gt + 1;
+
+                memset(gr, 0, sizeof(*gr));
                 svg_copy_str(gr->id, sizeof(gr->id), id_a->val, id_a->val_len);
-                gr->color = SOL_RGB(200, 200, 200);
+                gr->is_radial = is_rad;
+                gr->user_space = (units_a != NULL &&
+                                  svg_streq_ci(units_a->val, units_a->val_len,
+                                               "userSpaceOnUse"));
+                gr->x1 = svg_attr_num(attrs, n_attrs, "x1", 0.0);
+                gr->y1 = svg_attr_num(attrs, n_attrs, "y1", 0.0);
+                gr->x2 = svg_attr_num(attrs, n_attrs, "x2", 1.0);
+                gr->y2 = svg_attr_num(attrs, n_attrs, "y2", 0.0);
+                gr->cx = svg_attr_num(attrs, n_attrs, "cx", 0.5);
+                gr->cy = svg_attr_num(attrs, n_attrs, "cy", 0.5);
+                gr->r = svg_attr_num(attrs, n_attrs, "r", 0.5);
+                gr->xform = svg_mat_ident();
+                if (gt_a != NULL) {
+                    svg_parse_transform(gt_a->val, gt_a->val_len, &gr->xform);
+                }
+                if (href_a == NULL) {
+                    href_a = svg_find_attr(attrs, n_attrs, "xlink:href");
+                }
+                if (href_a != NULL && href_a->val_len > 1u &&
+                    href_a->val[0] == '#') {
+                    svg_copy_str(gr->href, sizeof(gr->href), href_a->val + 1,
+                                 href_a->val_len - 1u);
+                }
                 gr->valid = true;
 
-                while (sp < close_p) {
+                while (sp < close_p && gr->stop_count < SVG_MAX_STOPS) {
                     const char *slt = memchr(sp, '<', (size_t)(close_p - sp));
                     const char *sgt;
                     if (slt == NULL) {
@@ -1437,36 +1635,102 @@ static void svg_walk_range(svg_ctx_t *ctx, const char *p, const char *end,
                     if (slt + 5 < sgt && svg_streq_ci(slt + 1, 4u, "stop")) {
                         svg_attr_t sat[12];
                         int sn = svg_parse_tag_attrs(slt + 5, sgt, sat, 12);
+                        const svg_attr_t *off_a =
+                            svg_find_attr(sat, sn, "offset");
                         const svg_attr_t *sc =
                             svg_find_attr(sat, sn, "stop-color");
                         const svg_attr_t *ss = svg_find_attr(sat, sn, "style");
-                        if (sc != NULL) {
-                            bool dummy = false;
-                            sol_color_t col = 0u;
-                            if (svg_parse_color(ctx, sc->val, sc->val_len,
-                                                &dummy, &col) &&
-                                !dummy) {
-                                gr->color = col;
-                                break;
-                            }
-                        } else if (ss != NULL) {
-                            const char *kp = strstr(ss->val, "stop-color:");
-                            if (kp != NULL && kp < ss->val + ss->val_len) {
-                                bool dummy = false;
-                                sol_color_t col = 0u;
-                                kp += 11;
-                                if (svg_parse_color(
-                                        ctx, kp,
-                                        (size_t)((ss->val + ss->val_len) - kp),
-                                        &dummy, &col) &&
-                                    !dummy) {
-                                    gr->color = col;
-                                    break;
+                        double off_v = 0.0;
+                        double op_v = 1.0;
+                        sol_color_t col = SOL_COLOR_BLACK;
+                        bool has_col = false;
+
+                        if (off_a != NULL) {
+                            const char *op = off_a->val;
+                            if (svg_parse_num(&op, off_a->val + off_a->val_len,
+                                              &off_v)) {
+                                if (op < off_a->val + off_a->val_len &&
+                                    *op == '%') {
+                                    off_v *= 0.01;
                                 }
                             }
                         }
+                        if (sc != NULL) {
+                            bool dummy = false;
+                            has_col = svg_parse_color(ctx, sc->val, sc->val_len,
+                                                      &dummy, &col) &&
+                                      !dummy;
+                        }
+                        if (ss != NULL) {
+                            const char *kp = ss->val;
+                            const char *kend = ss->val + ss->val_len;
+                            while (kp < kend) {
+                                const char *col_p;
+                                const char *semi;
+                                size_t klen, vlen;
+                                const char *vstart;
+                                while (kp < kend &&
+                                       (svg_is_space(*kp) || *kp == ';')) {
+                                    kp++;
+                                }
+                                semi = memchr(kp, ';', (size_t)(kend - kp));
+                                if (semi == NULL)
+                                    semi = kend;
+                                col_p = memchr(kp, ':', (size_t)(semi - kp));
+                                if (col_p != NULL) {
+                                    klen = (size_t)(col_p - kp);
+                                    while (klen > 0u &&
+                                           svg_is_space(kp[klen - 1u])) {
+                                        klen--;
+                                    }
+                                    vstart = col_p + 1;
+                                    while (vstart < semi &&
+                                           svg_is_space(*vstart)) {
+                                        vstart++;
+                                    }
+                                    vlen = (size_t)(semi - vstart);
+                                    while (vlen > 0u &&
+                                           svg_is_space(vstart[vlen - 1u])) {
+                                        vlen--;
+                                    }
+                                    if (svg_streq_ci(kp, klen, "stop-color")) {
+                                        bool dummy = false;
+                                        has_col =
+                                            svg_parse_color(ctx, vstart, vlen,
+                                                            &dummy, &col) &&
+                                            !dummy;
+                                    } else if (svg_streq_ci(kp, klen,
+                                                            "stop-opacity")) {
+                                        const char *np = vstart;
+                                        svg_parse_num(&np, vstart + vlen,
+                                                      &op_v);
+                                    }
+                                }
+                                kp = (semi < kend) ? (semi + 1) : kend;
+                            }
+                        }
+                        if (has_col) {
+                            gr->stops[gr->stop_count].offset = off_v;
+                            gr->stops[gr->stop_count].color =
+                                svg_apply_alpha(col, op_v);
+                            gr->stop_count++;
+                        }
                     }
                     sp = sgt + 1;
+                }
+                /* Follow xlink:href immediately if stops are empty */
+                if (gr->stop_count == 0 && gr->href[0] != '\0') {
+                    int k;
+                    for (k = 0; k < ctx->grad_count; ++k) {
+                        if (svg_streq_ci(gr->href, strlen(gr->href),
+                                         ctx->grads[k].id) &&
+                            ctx->grads[k].stop_count > 0) {
+                            memcpy(gr->stops, ctx->grads[k].stops,
+                                   sizeof(gr->stops));
+                            gr->stop_count = ctx->grads[k].stop_count;
+                            break;
+                        }
+                    }
                 }
                 ctx->grad_count++;
             }
@@ -1704,6 +1968,7 @@ sol_status_t fao_svg_render_mem(const char *svg_xml, size_t xml_len,
     ctx.stack[0].line_join = SOL_JOIN_MITER;
     ctx.stack[0].opacity = 1.0;
     ctx.stack[0].xform = svg_mat_ident();
+    ctx.stack[0].fill_grad_idx = -1;
 
     sol_clear(dst_surf, SOL_COLOR_TRANSPARENT);
     svg_walk_range(&ctx, svg_xml, svg_xml + xml_len, false, 0);

@@ -8,9 +8,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-static uint64_t fao_bot_now_ms(void) {
-    return (uint64_t)GetTickCount64();
-}
+static uint64_t fao_bot_now_ms(void) { return (uint64_t)GetTickCount64(); }
 #else
 #include <sys/time.h>
 static uint64_t fao_bot_now_ms(void) {
@@ -303,13 +301,11 @@ bool fao_bot_pick_move_ex(const fao_board_t *b, int elo, uint64_t rng_seed,
         blunder_pct = 0;
         node_cap = 350000ull;
     } else {
-        /* 3000..4000: iterative deepening capped by node budget so UI stays
-         * responsive */
-        max_depth = 6;
+        max_depth = (elo >= 4000) ? 5 : 4;
         qdepth = 5;
         noise_cp = 0;
         blunder_pct = 0;
-        node_cap = 500000ull + (uint64_t)(elo - 3000) * 350ull;
+        node_cap = 0u;
     }
 
     if (blunder_pct > 0 &&
@@ -377,9 +373,7 @@ bool fao_bot_pick_move_ex(const fao_board_t *b, int elo, uint64_t rng_seed,
     return true;
 }
 
-int fao_bot_static_eval(const fao_board_t *b) {
-    return fao_eval(b);
-}
+int fao_bot_static_eval(const fao_board_t *b) { return fao_eval(b); }
 
 bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
                           uint32_t max_ms, const volatile int *stop_flag,
@@ -396,7 +390,8 @@ bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
         return false;
     }
     if (n <= 0) {
-        *out_score_cp = fao_board_in_check(b, (fao_color_t)b->side) ? -FAO_MATE : 0;
+        *out_score_cp =
+            fao_board_in_check(b, (fao_color_t)b->side) ? -FAO_MATE : 0;
         return false;
     }
     if (depth < 1) {
@@ -421,7 +416,8 @@ bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
         if (depth <= 1) {
             sc = -fao_quiesce(&tmp, &sr, -FAO_INF, FAO_INF, qdepth);
         } else {
-            sc = -fao_alphabeta(&tmp, &sr, depth - 1, qdepth, 1, -FAO_INF, FAO_INF);
+            sc = -fao_alphabeta(&tmp, &sr, depth - 1, qdepth, 1, -FAO_INF,
+                                FAO_INF);
         }
         fao_board_unmake_move(&tmp, moves[i], &u);
         if (sr.aborted) {
@@ -436,4 +432,79 @@ bool fao_bot_search_depth(const fao_board_t *b, int depth, int qdepth,
     *out_score_cp = best_sc;
     *out_best_move = best_move;
     return true;
+}
+
+bool fao_bot_search_top2(const fao_board_t *b, int depth, int qdepth,
+                         uint32_t max_ms, const volatile int *stop_flag,
+                         int *out_best_cp, fao_move_t *out_best_move,
+                         int *out_second_cp, fao_move_t *out_second_move,
+                         bool *out_has_second) {
+    fao_move_t moves[256];
+    int n = fao_gen_legal_moves(b, moves, 256);
+    fao_board_t tmp = *b;
+    fao_search_t sr;
+    fao_move_t best_m = {0};
+    fao_move_t second_m = {0};
+    int best_sc = -FAO_INF;
+    int second_sc = -FAO_INF;
+    bool has_best = false;
+    bool has_second = false;
+    int i;
+
+    if (out_best_cp == NULL || out_best_move == NULL || n <= 0) {
+        return false;
+    }
+    if (depth < 1) {
+        depth = 1;
+    }
+
+    sr.nodes = 0u;
+    sr.max_nodes = 0u;
+    sr.deadline_ms = (max_ms > 0u) ? (fao_bot_now_ms() + max_ms) : 0u;
+    sr.stop_flag = stop_flag;
+    sr.aborted = false;
+
+    fao_sort_moves(&tmp, moves, n, best_m, false);
+
+    for (i = 0; i < n; ++i) {
+        fao_undo_t u;
+        int sc;
+        if (!fao_board_make_move(&tmp, moves[i], &u)) {
+            continue;
+        }
+        if (depth <= 1) {
+            sc = -fao_quiesce(&tmp, &sr, -FAO_INF, FAO_INF, qdepth);
+        } else {
+            sc = -fao_alphabeta(&tmp, &sr, depth - 1, qdepth, 1, -FAO_INF,
+                                FAO_INF);
+        }
+        fao_board_unmake_move(&tmp, moves[i], &u);
+        if (sr.aborted) {
+            return false;
+        }
+        if (!has_best || sc > best_sc) {
+            if (has_best) {
+                second_sc = best_sc;
+                second_m = best_m;
+                has_second = true;
+            }
+            best_sc = sc;
+            best_m = moves[i];
+            has_best = true;
+        } else if (!has_second || sc > second_sc) {
+            second_sc = sc;
+            second_m = moves[i];
+            has_second = true;
+        }
+    }
+
+    *out_best_cp = best_sc;
+    *out_best_move = best_m;
+    if (out_second_cp != NULL)
+        *out_second_cp = second_sc;
+    if (out_second_move != NULL)
+        *out_second_move = second_m;
+    if (out_has_second != NULL)
+        *out_has_second = has_second;
+    return has_best;
 }

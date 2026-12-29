@@ -21,17 +21,7 @@ typedef struct fao_arrow {
 typedef struct fao_bot_job fao_bot_job_t;
 typedef struct fao_review_job fao_review_job_t;
 
-enum {
-    FAO_GRADE_BRILLIANT = 0,
-    FAO_GRADE_GREAT,
-    FAO_GRADE_BEST,
-    FAO_GRADE_GOOD,
-    FAO_GRADE_BOOK,
-    FAO_GRADE_TRICKY,
-    FAO_GRADE_MISTAKE,
-    FAO_GRADE_BLUNDER,
-    FAO_GRADE_COUNT
-};
+#include "ui/fao_grade_icons.h"
 
 typedef struct fao_hist_entry {
     char san[12];
@@ -139,6 +129,6 @@ void fao_game_start(fao_game_t *g, const fao_bot_cfg_t *cfg);
 void fao_game_shutdown(fao_game_t *g);
 bool fao_game_update(fao_game_t *g, fao_app_t *app);
 void fao_game_render(const fao_game_t *g, fao_app_t *app, const fao_piece_atlas_t *pa,
-                     sol_cmd_list_t *cmds);
+                     const fao_grade_atlas_t *ga, sol_cmd_list_t *cmds);
 
 #endif /* FAO_GAME_H */
