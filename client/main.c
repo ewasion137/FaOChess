@@ -14,6 +14,7 @@
 #include "ui/fao_grade_icons.h"
 #include "ui/fao_menu.h"
 #include "ui/fao_pieces.h"
+#include "ui/fao_settings.h"
 #include "ui/fao_widgets.h"
 
 static bool fao_try_load_font(sol_font_t *font, const char *rel_a,
@@ -22,6 +23,44 @@ static bool fao_try_load_font(sol_font_t *font, const char *rel_a,
         return true;
     }
     return sol_font_load_ttf_file(font, rel_b, px, NULL) == SOL_OK;
+}
+
+static void fao_app_destroy(fao_app_t *app) {
+    if (app->has_ui)
+        sol_font_destroy(&app->font_ui);
+    if (app->has_ui_bold)
+        sol_font_destroy(&app->font_ui_bold);
+    if (app->has_mono_bold)
+        sol_font_destroy(&app->font_mono_bold);
+    app->has_ui = false;
+    app->has_ui_bold = false;
+    app->has_mono_bold = false;
+}
+
+static void fao_app_load_fonts(fao_app_t *app) {
+    static const char *const k_reg[5][2] = {
+        {"assets/fonts/Inter_24pt-Regular.ttf",    "../assets/fonts/Inter_24pt-Regular.ttf"},
+        {"assets/fonts/Roboto-Regular.ttf",        "../assets/fonts/Roboto-Regular.ttf"},
+        {"assets/fonts/NotoSans-Regular.ttf",      "../assets/fonts/NotoSans-Regular.ttf"},
+        {"assets/fonts/JetBrainsMono-Regular.ttf", "../assets/fonts/JetBrainsMono-Regular.ttf"},
+        {"assets/fonts/Lora-Regular.ttf",          "../assets/fonts/Lora-Regular.ttf"}
+    };
+    static const char *const k_bold[5][2] = {
+        {"assets/fonts/Inter_24pt-Bold.ttf",       "../assets/fonts/Inter_24pt-Bold.ttf"},
+        {"assets/fonts/Roboto-Bold.ttf",           "../assets/fonts/Roboto-Bold.ttf"},
+        {"assets/fonts/NotoSans-Bold.ttf",         "../assets/fonts/NotoSans-Bold.ttf"},
+        {"assets/fonts/JetBrainsMono-Bold.ttf",    "../assets/fonts/JetBrainsMono-Bold.ttf"},
+        {"assets/fonts/Lora-Bold.ttf",             "../assets/fonts/Lora-Bold.ttf"}
+    };
+    int idx = (app->cfg.font_idx >= 0 && app->cfg.font_idx < 5) ? app->cfg.font_idx : 0;
+
+    fao_app_destroy(app);
+    app->has_ui = fao_try_load_font(&app->font_ui, k_reg[idx][0], k_reg[idx][1], 18);
+    app->has_ui_bold =
+        fao_try_load_font(&app->font_ui_bold, k_bold[idx][0], k_bold[idx][1], 24);
+    app->has_mono_bold = fao_try_load_font(
+        &app->font_mono_bold, "assets/fonts/JetBrainsMono-Bold.ttf",
+        "../assets/fonts/JetBrainsMono-Bold.ttf", 14);
 }
 
 static void fao_app_init(fao_app_t *app, int32_t w, int32_t h,
@@ -35,16 +74,8 @@ static void fao_app_init(fao_app_t *app, int32_t w, int32_t h,
     app->now_ms = app->start_ms;
     app->dt_ms = 16u;
 
-    app->has_ui =
-        fao_try_load_font(&app->font_ui, "assets/fonts/Inter_24pt-Regular.ttf",
-                          "../assets/fonts/Inter_24pt-Regular.ttf", 18);
-    app->has_ui_bold = fao_try_load_font(
-        &app->font_ui_bold, "assets/fonts/Inter_24pt-Bold.ttf",
-        "../assets/fonts/Inter_24pt-Bold.ttf", 24);
-    app->has_mono_bold = fao_try_load_font(
-        &app->font_mono_bold, "assets/fonts/JetBrainsMono-Bold.ttf",
-        "../assets/fonts/JetBrainsMono-Bold.ttf", 14);
-
+    fao_settings_load(&app->cfg);
+    fao_app_load_fonts(app);
     fao_menu_init(app);
 
     if (gpu != NULL) {
@@ -54,15 +85,6 @@ static void fao_app_init(fao_app_t *app, int32_t w, int32_t h,
         snprintf(app->backend_label, sizeof(app->backend_label), "SW: %s",
                  sol_simd_backend_name());
     }
-}
-
-static void fao_app_destroy(fao_app_t *app) {
-    if (app->has_ui)
-        sol_font_destroy(&app->font_ui);
-    if (app->has_ui_bold)
-        sol_font_destroy(&app->font_ui_bold);
-    if (app->has_mono_bold)
-        sol_font_destroy(&app->font_mono_bold);
 }
 
 int main(void) {
@@ -75,6 +97,7 @@ int main(void) {
     fao_grade_atlas_t grade_icons;
     fao_game_t game;
     fao_analysis_t analysis;
+    fao_settings_ui_t settings_ui;
     fao_screen_t prev_screen = FAO_SCREEN_MENU;
     uint64_t last_ms;
 
@@ -109,10 +132,11 @@ int main(void) {
         sol_window_get_size(win, &w, &h);
         fao_app_init(&app, w, h, gpu);
     }
-    fao_pieces_load(&pieces);
+    fao_pieces_load_set(&pieces, app.cfg.piece_set);
     fao_grade_icons_load(&grade_icons);
     memset(&game, 0, sizeof(game));
     memset(&analysis, 0, sizeof(analysis));
+    memset(&settings_ui, 0, sizeof(settings_ui));
 
     last_ms = sol_time_ms();
 
@@ -159,7 +183,11 @@ int main(void) {
                 if (ev.key == SOL_KEY_ESCAPE) {
                     if (app.screen == FAO_SCREEN_BOT_SETUP ||
                         app.screen == FAO_SCREEN_GAME_PLACEHOLDER ||
-                        app.screen == FAO_SCREEN_ANALYSIS) {
+                        app.screen == FAO_SCREEN_ANALYSIS ||
+                        app.screen == FAO_SCREEN_SETTINGS) {
+                        if (app.screen == FAO_SCREEN_SETTINGS) {
+                            fao_settings_save(&app.cfg);
+                        }
                         app.screen = FAO_SCREEN_MENU;
                     } else {
                         app.running = false;
@@ -219,6 +247,13 @@ int main(void) {
             if (!fao_analysis_update(&analysis, &app)) {
                 app.screen = FAO_SCREEN_MENU;
             }
+        } else if (app.screen == FAO_SCREEN_SETTINGS) {
+            if (prev_screen != FAO_SCREEN_SETTINGS) {
+                fao_settings_init(&settings_ui, &app);
+            }
+            if (!fao_settings_update(&settings_ui, &app)) {
+                app.screen = FAO_SCREEN_MENU;
+            }
         } else {
             if (game.initialized) {
                 fao_game_shutdown(&game);
@@ -229,6 +264,16 @@ int main(void) {
             fao_menu_update(&app);
         }
         prev_screen = app.screen;
+
+        if (app.pieces_dirty) {
+            fao_pieces_destroy(&pieces);
+            fao_pieces_load_set(&pieces, app.cfg.piece_set);
+            app.pieces_dirty = false;
+        }
+        if (app.font_dirty) {
+            fao_app_load_fonts(&app);
+            app.font_dirty = false;
+        }
 
         app.mouse_pressed = false;
         app.mouse_released = false;
@@ -245,6 +290,8 @@ int main(void) {
             fao_game_render(&game, &app, &pieces, &grade_icons, &cmds);
         } else if (app.screen == FAO_SCREEN_ANALYSIS) {
             fao_analysis_render(&analysis, &app, &pieces, &grade_icons, &cmds);
+        } else if (app.screen == FAO_SCREEN_SETTINGS) {
+            fao_settings_render(&settings_ui, &app, &pieces, &cmds);
         } else {
             fao_menu_render(&app, &cmds);
         }

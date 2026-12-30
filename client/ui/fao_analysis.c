@@ -1044,27 +1044,30 @@ void fao_analysis_render(const fao_analysis_t *a, fao_app_t *app,
         cmds, SOL_RECT(br.x - 6, br.y - 6, br.w + 12, br.h + 12),
         SOL_CORNERS(14, 14, 14, 14), SOL_RGB(24, 28, 40));
 
-    for (row = 0; row < 8; ++row) {
-        for (col = 0; col < 8; ++col) {
-            int f = a->flipped ? (7 - col) : col;
-            int r = a->flipped ? row : (7 - row);
-            int s_idx = r * 8 + f;
-            bool light = ((r + f) & 1) != 0;
-            bool is_last =
-                a->has_last && (s_idx == a->last_from || s_idx == a->last_to);
-            sol_rect_t sr = SOL_RECT(br.x + col * sq, br.y + row * sq, sq, sq);
-            sol_color_t sc =
-                light ? (is_last ? FAO_ANA_SQ_LAST_L : FAO_ANA_SQ_LIGHT)
-                      : (is_last ? FAO_ANA_SQ_LAST_D : FAO_ANA_SQ_DARK);
-            sol_cmd_fill_rect(cmds, sr, sc);
-            if (s_idx == a->selected_sq) {
-                sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_SEL);
-            }
-            if (s_idx == king_check_sq) {
-                sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_CHECK);
-            }
-            if (a->sq_marked[s_idx]) {
-                sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_MARK);
+    {
+        fao_board_colors_t bc = fao_get_board_colors(app->cfg.board_theme);
+        for (row = 0; row < 8; ++row) {
+            for (col = 0; col < 8; ++col) {
+                int f = a->flipped ? (7 - col) : col;
+                int r = a->flipped ? row : (7 - row);
+                int s_idx = r * 8 + f;
+                bool light = ((r + f) & 1) != 0;
+                bool is_last = a->has_last &&
+                               (s_idx == a->last_from || s_idx == a->last_to);
+                sol_rect_t sr =
+                    SOL_RECT(br.x + col * sq, br.y + row * sq, sq, sq);
+                sol_color_t sc = light ? (is_last ? bc.last_light : bc.light)
+                                       : (is_last ? bc.last_dark : bc.dark);
+                sol_cmd_fill_rect(cmds, sr, sc);
+                if (s_idx == a->selected_sq) {
+                    sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_SEL);
+                }
+                if (s_idx == king_check_sq) {
+                    sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_CHECK);
+                }
+                if (a->sq_marked[s_idx]) {
+                    sol_cmd_fill_rect(cmds, sr, FAO_ANA_SQ_MARK);
+                }
             }
         }
     }

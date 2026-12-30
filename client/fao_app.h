@@ -14,8 +14,22 @@ typedef enum fao_screen {
     FAO_SCREEN_MENU = 0,
     FAO_SCREEN_BOT_SETUP,
     FAO_SCREEN_GAME_PLACEHOLDER,
-    FAO_SCREEN_ANALYSIS
+    FAO_SCREEN_ANALYSIS,
+    FAO_SCREEN_SETTINGS
 } fao_screen_t;
+
+typedef struct fao_settings_cfg {
+    char piece_set[64];
+    int32_t board_theme;  /* 0=Slate, 1=Walnut, 2=Green, 3=Graphite, 4=Midnight */
+    int32_t font_idx;     /* 0=Inter, 1=Roboto, 2=Noto Sans, 3=JB Mono, 4=Lora */
+    bool animations;
+    bool show_coords;
+    bool show_hints;
+    bool allow_premove;
+    bool auto_queen;
+    int32_t sf_threads;   /* 1, 2, 4, 8 */
+    int32_t review_depth; /* 10, 12, 14, 16 */
+} fao_settings_cfg_t;
 
 typedef enum fao_side_choice {
     FAO_SIDE_WHITE = 0,
@@ -123,6 +137,11 @@ typedef struct fao_app {
     char analysis_uci[FAO_MAX_UCI_STR];
     char analysis_title[64];
     char analysis_side;
+
+    /* User settings & live reload flags */
+    fao_settings_cfg_t cfg;
+    bool pieces_dirty;
+    bool font_dirty;
 
     /* Backend info */
     char backend_label[96];

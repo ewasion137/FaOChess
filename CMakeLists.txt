@@ -22,6 +22,7 @@ set(FAO_SOURCES
         client/svg/svg.c
     core/fao_review.c
     client/ui/fao_grade_icons.c
+    client/ui/fao_settings.c
     "${SOL_DIR}/gpu/sol_gpu.c"
 )
 

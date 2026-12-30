@@ -86,4 +86,36 @@ static inline void fao_draw_text(sol_cmd_list_t *cmds, sol_font_t *font, sol_rec
     sol_text_record_box(cmds, font, box, text, (size_t)-1, &st, align, valign, wrap);
 }
 
+typedef struct fao_board_colors {
+    const char *name;
+    sol_color_t light;
+    sol_color_t dark;
+    sol_color_t last_light;
+    sol_color_t last_dark;
+} fao_board_colors_t;
+
+static inline fao_board_colors_t fao_get_board_colors(int32_t theme_idx) {
+    static const fao_board_colors_t k_themes[5] = {
+        {"Slate",
+         SOL_RGB(224, 229, 238), SOL_RGB(88, 108, 138),
+         SOL_RGB(198, 214, 152), SOL_RGB(118, 148, 104)},
+        {"Walnut",
+         SOL_RGB(236, 214, 184), SOL_RGB(158, 110, 70),
+         SOL_RGB(222, 206, 122), SOL_RGB(172, 138, 68)},
+        {"Green",
+         SOL_RGB(238, 238, 210), SOL_RGB(118, 150, 86),
+         SOL_RGB(246, 246, 128), SOL_RGB(186, 202, 68)},
+        {"Graphite",
+         SOL_RGB(200, 204, 212), SOL_RGB(78, 86, 100),
+         SOL_RGB(174, 194, 152), SOL_RGB(102, 124, 96)},
+        {"Midnight",
+         SOL_RGB(154, 166, 188), SOL_RGB(50, 60, 80),
+         SOL_RGB(134, 164, 146), SOL_RGB(74, 104, 102)}
+    };
+    if (theme_idx < 0 || theme_idx >= 5) {
+        theme_idx = 0;
+    }
+    return k_themes[theme_idx];
+}
+
 #endif /* FAO_THEME_H */

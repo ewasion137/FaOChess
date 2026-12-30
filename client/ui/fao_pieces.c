@@ -19,6 +19,8 @@
 #include "svg/svg.h"
 #include "ui/fao_pieces.h"
 
+static uint32_t g_piece_atlas_seq = 1u;
+
 static bool fao_file_exists(const char *path) {
     FILE *fp = fopen(path, "rb");
     if (fp != NULL) {
@@ -28,14 +30,92 @@ static bool fao_file_exists(const char *path) {
     return false;
 }
 
-static bool fao_find_piece_dir(char *out_dir, size_t cap, char *out_name,
-                               size_t name_cap) {
+static bool fao_name_exists(char list[][64], int count, const char *name) {
+    int i;
+    for (i = 0; i < count; ++i) {
+        if (strcmp(list[i], name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int fao_pieces_list_sets(char out_names[][64], int max_sets) {
+    static const char *const k_roots[2] = {"assets/pieces", "../assets/pieces"};
+    char probe[512];
+    int count = 0;
+    int ri;
+
+    if (out_names == NULL || max_sets <= 0) {
+        return 0;
+    }
+
+    for (ri = 0; ri < 2; ++ri) {
+#ifdef _WIN32
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+        snprintf(probe, sizeof(probe), "%s/*", k_roots[ri]);
+        h = FindFirstFileA(probe, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u &&
+                    fd.cFileName[0] != '.' &&
+                    !fao_name_exists(out_names, count, fd.cFileName)) {
+                    snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
+                             fd.cFileName);
+                    if (fao_file_exists(probe) && count < max_sets) {
+                        snprintf(out_names[count], 64, "%s", fd.cFileName);
+                        count++;
+                    }
+                }
+            } while (FindNextFileA(h, &fd) && count < max_sets);
+            FindClose(h);
+        }
+#else
+        DIR *d = opendir(k_roots[ri]);
+        if (d != NULL) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL && count < max_sets) {
+                if (ent->d_name[0] == '.' ||
+                    fao_name_exists(out_names, count, ent->d_name)) {
+                    continue;
+                }
+                snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
+                         ent->d_name);
+                if (fao_file_exists(probe)) {
+                    snprintf(out_names[count], 64, "%s", ent->d_name);
+                    count++;
+                }
+            }
+            closedir(d);
+        }
+#endif
+    }
+    return count;
+}
+
+static bool fao_find_piece_dir(const char *preferred_set, char *out_dir,
+                               size_t cap, char *out_name, size_t name_cap) {
     static const char *const k_roots[2] = {"assets/pieces", "../assets/pieces"};
     static const char *const k_preferred[6] = {"cburnett", "chessnut", "merida",
                                                "rhosgfx",  "spatial",  "kosal"};
     char probe[512];
+    char avail[FAO_MAX_PIECE_SETS][64];
+    int n_avail;
     int ri;
     int pi;
+
+    if (preferred_set != NULL && preferred_set[0] != '\0') {
+        for (ri = 0; ri < 2; ++ri) {
+            snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
+                     preferred_set);
+            if (fao_file_exists(probe)) {
+                snprintf(out_dir, cap, "%s/%s", k_roots[ri], preferred_set);
+                snprintf(out_name, name_cap, "%s", preferred_set);
+                return true;
+            }
+        }
+    }
 
     for (ri = 0; ri < 2; ++ri) {
         for (pi = 0; pi < 6; ++pi) {
@@ -49,56 +129,22 @@ static bool fao_find_piece_dir(char *out_dir, size_t cap, char *out_name,
         }
     }
 
-#ifdef _WIN32
-    for (ri = 0; ri < 2; ++ri) {
-        WIN32_FIND_DATAA fd;
-        HANDLE h;
-        snprintf(probe, sizeof(probe), "%s/*", k_roots[ri]);
-        h = FindFirstFileA(probe, &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u &&
-                    fd.cFileName[0] != '.') {
-                    snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
-                             fd.cFileName);
-                    if (fao_file_exists(probe)) {
-                        snprintf(out_dir, cap, "%s/%s", k_roots[ri],
-                                 fd.cFileName);
-                        snprintf(out_name, name_cap, "%s", fd.cFileName);
-                        FindClose(h);
-                        return true;
-                    }
-                }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
-        }
-    }
-#else
-    for (ri = 0; ri < 2; ++ri) {
-        DIR *d = opendir(k_roots[ri]);
-        if (d != NULL) {
-            struct dirent *ent;
-            while ((ent = readdir(d)) != NULL) {
-                if (ent->d_name[0] == '.') {
-                    continue;
-                }
-                snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
-                         ent->d_name);
-                if (fao_file_exists(probe)) {
-                    snprintf(out_dir, cap, "%s/%s", k_roots[ri], ent->d_name);
-                    snprintf(out_name, name_cap, "%s", ent->d_name);
-                    closedir(d);
-                    return true;
-                }
+    n_avail = fao_pieces_list_sets(avail, FAO_MAX_PIECE_SETS);
+    if (n_avail > 0) {
+        for (ri = 0; ri < 2; ++ri) {
+            snprintf(probe, sizeof(probe), "%s/%s/wK.svg", k_roots[ri],
+                     avail[0]);
+            if (fao_file_exists(probe)) {
+                snprintf(out_dir, cap, "%s/%s", k_roots[ri], avail[0]);
+                snprintf(out_name, name_cap, "%s", avail[0]);
+                return true;
             }
-            closedir(d);
         }
     }
-#endif
     return false;
 }
 
-bool fao_pieces_load(fao_piece_atlas_t *pa) {
+bool fao_pieces_load_set(fao_piece_atlas_t *pa, const char *preferred_set) {
     static const char k_col_ch[2] = {'w', 'b'};
     static const char k_pt_ch[6] = {'P', 'N', 'B', 'R', 'Q', 'K'};
     char dir[256];
@@ -113,8 +159,9 @@ bool fao_pieces_load(fao_piece_atlas_t *pa) {
         return false;
     }
     memset(pa, 0, sizeof(*pa));
+    pa->version = g_piece_atlas_seq++;
 
-    if (!fao_find_piece_dir(dir, sizeof(dir), pa->set_name,
+    if (!fao_find_piece_dir(preferred_set, dir, sizeof(dir), pa->set_name,
                             sizeof(pa->set_name))) {
         snprintf(pa->set_name, sizeof(pa->set_name), "fallback");
         return false;
@@ -133,8 +180,7 @@ bool fao_pieces_load(fao_piece_atlas_t *pa) {
             char fpath[320];
             sol_image_t tile;
             const int32_t ss = 3;
-            const int32_t hi =
-                FAO_PIECE_SPRITE_PX * ss; /* 480x480 -> 160x160 */
+            const int32_t hi = FAO_PIECE_SPRITE_PX * ss;
 
             snprintf(fpath, sizeof(fpath), "%s/%c%c.svg", dir, k_col_ch[c],
                      k_pt_ch[p]);
@@ -147,15 +193,8 @@ bool fao_pieces_load(fao_piece_atlas_t *pa) {
                         (size_t)(c * FAO_PIECE_SPRITE_PX + y) * (size_t)aw +
                         (size_t)(p * FAO_PIECE_SPRITE_PX);
                     for (x = 0; x < FAO_PIECE_SPRITE_PX; ++x) {
-                        uint32_t a_sum = 0u;
-                        uint32_t r_sum = 0u;
-                        uint32_t g_sum = 0u;
-                        uint32_t b_sum = 0u;
-                        int32_t sy;
-                        int32_t sx;
-
-                        /* Average in premultiplied space to eliminate dark
-                         * halos and aliasing */
+                        uint32_t a_sum = 0u, r_sum = 0u, g_sum = 0u, b_sum = 0u;
+                        int32_t sy, sx;
                         for (sy = 0; sy < ss; ++sy) {
                             const uint32_t *srow =
                                 tile.pixels +
@@ -174,11 +213,11 @@ bool fao_pieces_load(fao_piece_atlas_t *pa) {
                             dst_row[x] = 0u;
                         } else {
                             uint32_t n = (uint32_t)(ss * ss);
-                            uint32_t a_out = (a_sum + (n >> 1)) / n;
-                            uint32_t r_out = (r_sum + (a_sum >> 1)) / a_sum;
-                            uint32_t g_out = (g_sum + (a_sum >> 1)) / a_sum;
-                            uint32_t b_out = (b_sum + (a_sum >> 1)) / a_sum;
-                            dst_row[x] = SOL_ARGB(a_out, r_out, g_out, b_out);
+                            dst_row[x] = SOL_ARGB(
+                                (a_sum + (n >> 1)) / n,
+                                (r_sum + (a_sum >> 1)) / a_sum,
+                                (g_sum + (a_sum >> 1)) / a_sum,
+                                (b_sum + (a_sum >> 1)) / a_sum);
                         }
                     }
                 }
@@ -192,29 +231,11 @@ bool fao_pieces_load(fao_piece_atlas_t *pa) {
     if (!any) {
         sol_image_destroy(&pa->atlas);
     }
-    {
-        int32_t min_x = FAO_PIECE_SPRITE_PX, min_y = FAO_PIECE_SPRITE_PX;
-        int32_t max_x = -1, max_y = -1;
-        int32_t yy, xx;
-        for (yy = 0; yy < FAO_PIECE_SPRITE_PX; ++yy) {
-            for (xx = 0; xx < FAO_PIECE_SPRITE_PX; ++xx) {
-                uint32_t pcol = px[(size_t)yy * (size_t)aw + (size_t)xx];
-                if (SOL_COLOR_A(pcol) > 0u) {
-                    if (xx < min_x)
-                        min_x = xx;
-                    if (xx > max_x)
-                        max_x = xx;
-                    if (yy < min_y)
-                        min_y = yy;
-                    if (yy > max_y)
-                        max_y = yy;
-                }
-            }
-        }
-        fprintf(stderr, "[Pieces] set='%s' wP bbox=(%d,%d)-(%d,%d)\n",
-                pa->set_name, min_x, min_y, max_x, max_y);
-    }
     return any;
+}
+
+bool fao_pieces_load(fao_piece_atlas_t *pa) {
+    return fao_pieces_load_set(pa, NULL);
 }
 
 void fao_pieces_destroy(fao_piece_atlas_t *pa) {
@@ -237,7 +258,7 @@ void fao_pieces_draw(const fao_piece_atlas_t *pa, sol_cmd_list_t *cmds,
                                  (int32_t)col * FAO_PIECE_SPRITE_PX,
                                  FAO_PIECE_SPRITE_PX, FAO_PIECE_SPRITE_PX);
         sol_cmd_blit(cmds, dst, &pa->atlas.surface, sr, SOL_COLOR_WHITE, true,
-                     SOL_BLEND_SRC_OVER, 0xFA010001ull);
+                     SOL_BLEND_SRC_OVER, 0xFA010000ull + (uint64_t)pa->version);
     } else {
         sol_color_t fill =
             (col == FAO_WHITE) ? SOL_RGB(240, 240, 245) : SOL_RGB(35, 38, 48);

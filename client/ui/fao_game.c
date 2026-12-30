@@ -60,8 +60,8 @@ static bool fao_bot_run_job(fao_bot_job_t *job) {
         fao_uci_t *sf = fao_uci_open();
         if (sf != NULL) {
             fao_uci_result_t res;
-            int depth = (job->elo >= 4000) ? 16
-                        : ((job->elo >= 3000) ? 14 : 12);
+            int depth =
+                (job->elo >= 4000) ? 16 : ((job->elo >= 3000) ? 14 : 12);
             fao_uci_set_multipv(sf, 1);
             fao_uci_set_elo(sf, job->elo);
             if (fao_uci_analyze(sf, job->moves_uci, depth, 0u, &job->stop,
@@ -517,7 +517,7 @@ static void fao_commit_move(fao_game_t *g, fao_move_t m,
     sol_spring_snap(&g->anim_y, from_start_px.y * SOL_ANIM_FX16_ONE);
     sol_spring_retarget(&g->anim_x, dst_r.x * SOL_ANIM_FX16_ONE);
     sol_spring_retarget(&g->anim_y, dst_r.y * SOL_ANIM_FX16_ONE);
-    g->anim_active = true;
+    g->anim_active = g->use_animations;
 
     g->status = fao_board_status(&g->board);
     g->legal_count = fao_gen_legal_moves(&g->board, g->legal_moves, 256);
@@ -628,15 +628,20 @@ static bool fao_try_execute_premove(fao_game_t *g) {
 }
 
 static bool fao_try_human_move(fao_game_t *g, int from_sq, int to_sq,
-                               sol_rect_t drag_px, bool from_drag) {
+                               sol_rect_t drag_px, bool from_drag,
+                               bool auto_queen) {
     int i;
     int matches = 0;
     fao_move_t found = {0};
+    fao_move_t queen_move = {0};
 
     for (i = 0; i < g->legal_count; ++i) {
         if (g->legal_moves[i].from == (uint8_t)from_sq &&
             g->legal_moves[i].to == (uint8_t)to_sq) {
             found = g->legal_moves[i];
+            if (found.promo == FAO_QUEEN) {
+                queen_move = found;
+            }
             matches++;
         }
     }
@@ -644,6 +649,10 @@ static bool fao_try_human_move(fao_game_t *g, int from_sq, int to_sq,
         return false;
     }
     if (matches > 1 || (found.flags & FAO_FLAG_PROMO) != 0u) {
+        if (auto_queen && queen_move.to == (uint8_t)to_sq) {
+            fao_commit_move(g, queen_move, drag_px, from_drag);
+            return true;
+        }
         g->promo_pending = true;
         g->promo_from = from_sq;
         g->promo_to = to_sq;
@@ -659,6 +668,15 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
     bool hov_new, hov_flip, hov_resign, hov_menu;
     if (!g->initialized) {
         fao_game_start(g, &app->bot_cfg);
+    }
+    g->use_animations = app->cfg.animations;
+    g->cfg_threads = app->cfg.sf_threads;
+    g->cfg_review_depth = app->cfg.review_depth;
+    if (!g->use_animations) {
+        g->anim_active = false;
+    }
+    if (!app->cfg.allow_premove) {
+        fao_clear_premove(g);
     }
 
     fao_game_layout(g, app->win_w, app->win_h);
@@ -955,11 +973,13 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
                     if (human_turn) {
                         sol_rect_t dummy = {0, 0, 0, 0};
                         if (!fao_try_human_move(g, g->selected_sq, sq, dummy,
-                                                false)) {
+                                                false, app->cfg.auto_queen)) {
                             g->selected_sq = -1;
                         }
-                    } else {
+                    } else if (app->cfg.allow_premove) {
                         fao_set_premove(g, g->selected_sq, sq);
+                        g->selected_sq = -1;
+                    } else {
                         g->selected_sq = -1;
                     }
                 } else if (!human_turn) {
@@ -980,9 +1000,12 @@ bool fao_game_update(fao_game_t *g, fao_app_t *app) {
             g->dragging = false;
             if (drop_sq >= 0 && drop_sq != g->drag_sq) {
                 if (human_turn) {
-                    fao_try_human_move(g, g->drag_sq, drop_sq, drag_px, true);
-                } else {
+                    fao_try_human_move(g, g->drag_sq, drop_sq, drag_px, true,
+                                       app->cfg.auto_queen);
+                } else if (app->cfg.allow_premove) {
                     fao_set_premove(g, g->drag_sq, drop_sq);
+                    g->selected_sq = -1;
+                } else {
                     g->selected_sq = -1;
                 }
             }
@@ -1239,6 +1262,8 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
         SOL_CORNERS(14, 14, 14, 14), SOL_RGB(24, 28, 40));
 
     /* Squares */
+
+    fao_board_colors_t bc = fao_get_board_colors(app->cfg.board_theme);
     for (row = 0; row < 8; ++row) {
         for (col = 0; col < 8; ++col) {
             int f = g->flipped ? (7 - col) : col;
@@ -1248,8 +1273,8 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
             bool is_last = g->has_last_move &&
                            (s_idx == g->last_from || s_idx == g->last_to);
             sol_rect_t sr = SOL_RECT(br.x + col * sq, br.y + row * sq, sq, sq);
-            sol_color_t sc = light ? (is_last ? FAO_SQ_LAST_L : FAO_SQ_LIGHT)
-                                   : (is_last ? FAO_SQ_LAST_D : FAO_SQ_DARK);
+            sol_color_t sc = light ? (is_last ? bc.last_light : bc.light)
+                                   : (is_last ? bc.last_dark : bc.dark);
 
             sol_cmd_fill_rect(cmds, sr, sc);
             if (g->has_premove &&
@@ -1269,27 +1294,27 @@ void fao_game_render(const fao_game_t *g, fao_app_t *app,
     }
 
     /* Coordinates */
-    for (i = 0; i < 8; ++i) {
-        char lbl[2] = {0, 0};
-        int f = g->flipped ? (7 - i) : i;
-        int r = g->flipped ? i : (7 - i);
-        bool light_bot = ((r == 0) ? (f & 1) : ((0 + f) & 1)) != 0;
-        (void)light_bot;
-        lbl[0] = (char)('a' + f);
-        fao_draw_text(
-            cmds, f_mono,
-            SOL_RECT(br.x + i * sq + sq - 14, br.y + br.h - 16, 12, 14), lbl,
-            11, ((i + (g->flipped ? 0 : 7)) & 1) ? FAO_SQ_DARK : FAO_SQ_LIGHT,
-            SOL_ALIGN_RIGHT, SOL_VALIGN_BOTTOM, SOL_WRAP_NONE);
-        lbl[0] = (char)('1' + r);
-        fao_draw_text(
-            cmds, f_mono, SOL_RECT(br.x + 3, br.y + i * sq + 2, 12, 14), lbl,
-            11, ((r + (g->flipped ? 7 : 0)) & 1) ? FAO_SQ_DARK : FAO_SQ_LIGHT,
-            SOL_ALIGN_LEFT, SOL_VALIGN_TOP, SOL_WRAP_NONE);
+    if (app->cfg.show_coords) {
+        for (i = 0; i < 8; ++i) {
+            char lbl[2] = {0, 0};
+            int f = g->flipped ? (7 - i) : i;
+            int r = g->flipped ? i : (7 - i);
+            lbl[0] = (char)('a' + f);
+            fao_draw_text(
+                cmds, f_mono,
+                SOL_RECT(br.x + i * sq + sq - 14, br.y + br.h - 16, 12, 14),
+                lbl, 11, ((i + (g->flipped ? 0 : 7)) & 1) ? bc.dark : bc.light,
+                SOL_ALIGN_RIGHT, SOL_VALIGN_BOTTOM, SOL_WRAP_NONE);
+            lbl[0] = (char)('1' + r);
+            fao_draw_text(
+                cmds, f_mono, SOL_RECT(br.x + 3, br.y + i * sq + 2, 12, 14),
+                lbl, 11, ((r + (g->flipped ? 7 : 0)) & 1) ? bc.dark : bc.light,
+                SOL_ALIGN_LEFT, SOL_VALIGN_TOP, SOL_WRAP_NONE);
+        }
     }
 
     /* Legal move hints (only on human turn) */
-    if (g->selected_sq >= 0 && !g->promo_pending &&
+    if (app->cfg.show_hints && g->selected_sq >= 0 && !g->promo_pending &&
         (fao_color_t)g->board.side == g->human_side) {
         for (i = 0; i < g->legal_count; ++i) {
             if (g->legal_moves[i].from == (uint8_t)g->selected_sq) {

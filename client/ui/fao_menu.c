@@ -118,7 +118,8 @@ static void fao_menu_layout(fao_app_t *app) {
     int32_t card_w = (content_w - gap) / 2;
     int32_t card_h = fao_clamp_i32((h - 460) / 2, 100, 128);
     int32_t header_h = 112;
-    int32_t archive_h = fao_clamp_i32(h - header_h - card_h * 2 - gap - 150, 140, 224);
+    int32_t archive_h =
+        fao_clamp_i32(h - header_h - card_h * 2 - gap - 150, 140, 224);
     int32_t total_h = header_h + card_h * 2 + gap + 18 + archive_h + 18 + 44;
     int32_t top_y = fao_clamp_i32((h - total_h) / 2 - 6, 18, 90);
     int32_t grid_y = top_y + header_h;
@@ -153,8 +154,7 @@ static void fao_menu_layout(fao_app_t *app) {
             app->side_rects[i] =
                 SOL_RECT(inner_x + i * (side_w + 10), my + 104, side_w, 44);
         }
-        app->elo_slider_rect =
-            SOL_RECT(inner_x + 4, my + 206, inner_w - 8, 28);
+        app->elo_slider_rect = SOL_RECT(inner_x + 4, my + 206, inner_w - 8, 28);
         for (i = 0; i < 5; ++i) {
             app->time_rects[i] =
                 SOL_RECT(inner_x + i * (tm_w + 8), my + 294, tm_w, 42);
@@ -231,7 +231,8 @@ void fao_menu_update(fao_app_t *app) {
             sol_rect_contains_point(app->archive_rect, mx, my)) {
             int32_t body_y = app->archive_rect.y + 42;
             int32_t row_h = 26;
-            if (my >= body_y && my < app->archive_rect.y + app->archive_rect.h - 4) {
+            if (my >= body_y &&
+                my < app->archive_rect.y + app->archive_rect.h - 4) {
                 int idx = (my - body_y) / row_h;
                 if (idx >= 0 && idx < app->archive_count) {
                     const fao_archive_entry_t *e = &app->archive[idx];
@@ -260,7 +261,7 @@ void fao_menu_update(fao_app_t *app) {
             sol_spring_retarget(&app->btn_quit_sp,
                                 hov_quit ? SOL_ANIM_FX16_ONE : 0);
             if (hov_set && app->mouse_released) {
-                fao_show_toast(app, "Settings (themes, pieces, sounds) - soon");
+                app->screen = FAO_SCREEN_SETTINGS;
             }
             if (hov_quit && app->mouse_released) {
                 app->running = false;
@@ -444,8 +445,7 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
     fao_draw_text(cmds, f_bold, SOL_RECT(ar.x + 18, ar.y + 10, 240, 24),
                   "Match archive", 15, FAO_TEXT, SOL_ALIGN_LEFT,
                   SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
-    fao_draw_text(cmds, f_mono,
-                  SOL_RECT(ar.x + ar.w - 260, ar.y + 10, 242, 24),
+    fao_draw_text(cmds, f_mono, SOL_RECT(ar.x + ar.w - 260, ar.y + 10, 242, 24),
                   "Local save  •  Click to review", 11, FAO_TEXT_MUTED,
                   SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
 
@@ -453,11 +453,10 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
                       SOL_ARGB(42, 255, 255, 255));
 
     if (app->archive_count == 0) {
-        fao_draw_text(cmds, f_ui,
-                      SOL_RECT(ar.x + 18, body_y, ar.w - 36, ar.h - 50),
-                      "No saved games yet. Finished games are saved locally.",
-                      13, FAO_TEXT_MUTED, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE,
-                      SOL_WRAP_NONE);
+        fao_draw_text(
+            cmds, f_ui, SOL_RECT(ar.x + 18, body_y, ar.w - 36, ar.h - 50),
+            "No saved games yet. Finished games are saved locally.", 13,
+            FAO_TEXT_MUTED, SOL_ALIGN_CENTER, SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
         return;
     }
 
@@ -473,10 +472,10 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
         const char *side_lbl = (e->side == 'B') ? "Black" : "White";
         sol_color_t res_col = FAO_TEXT_MUTED;
 
-        bool hov_row = (app->mouse_y >= ry && app->mouse_y < ry + row_h &&
-                        app->mouse_x >= ar.x + 12 &&
-                        app->mouse_x <= ar.x + ar.w - 12 &&
-                        e->moves_uci[0] != '\0');
+        bool hov_row =
+            (app->mouse_y >= ry && app->mouse_y < ry + row_h &&
+             app->mouse_x >= ar.x + 12 && app->mouse_x <= ar.x + ar.w - 12 &&
+             e->moves_uci[0] != '\0');
         if (hov_row) {
             sol_cmd_fill_rounded_rect_ex(
                 cmds, SOL_RECT(ar.x + 12, ry + 1, ar.w - 24, row_h - 2),
@@ -503,14 +502,12 @@ static void fao_render_archive_panel(fao_app_t *app, sol_cmd_list_t *cmds) {
                       side_lbl, 12, FAO_TEXT_MUTED, SOL_ALIGN_LEFT,
                       SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
         snprintf(mbuf, sizeof(mbuf), "%d moves", (int)e->moves);
-        fao_draw_text(cmds, f_mono,
-                      SOL_RECT(ar.x + ar.w - 210, ry, 92, row_h), mbuf, 12,
-                      FAO_TEXT_MUTED, SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE,
-                      SOL_WRAP_NONE);
-        fao_draw_text(cmds, f_bold,
-                      SOL_RECT(ar.x + ar.w - 108, ry, 86, row_h), e->result, 13,
-                      res_col, SOL_ALIGN_RIGHT, SOL_VALIGN_MIDDLE,
-                      SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_mono, SOL_RECT(ar.x + ar.w - 210, ry, 92, row_h),
+                      mbuf, 12, FAO_TEXT_MUTED, SOL_ALIGN_RIGHT,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
+        fao_draw_text(cmds, f_bold, SOL_RECT(ar.x + ar.w - 108, ry, 86, row_h),
+                      e->result, 13, res_col, SOL_ALIGN_RIGHT,
+                      SOL_VALIGN_MIDDLE, SOL_WRAP_NONE);
     }
     sol_cmd_set_clip(cmds, SOL_RECT(0, 0, app->win_w, app->win_h));
 }
@@ -548,8 +545,8 @@ static void fao_render_main_menu(fao_app_t *app, sol_cmd_list_t *cmds) {
 
     fao_render_archive_panel(app, cmds);
 
-    fao_render_small_btn(cmds, f_ui, app->btn_settings_rect, "Settings (Soon)",
-                         app->btn_settings_sp.value_fp16, false, true);
+    fao_render_small_btn(cmds, f_ui, app->btn_settings_rect, "Settings",
+                             app->btn_settings_sp.value_fp16, false, false);
     fao_render_small_btn(cmds, f_ui, app->btn_quit_rect, "Exit",
                          app->btn_quit_sp.value_fp16, false, false);
 

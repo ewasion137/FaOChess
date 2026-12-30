@@ -30,6 +30,9 @@ typedef struct fao_hist_entry {
 
 typedef struct fao_game {
     bool initialized;
+    bool use_animations;
+    int32_t cfg_threads;
+    int32_t cfg_review_depth;
     fao_board_t board;
     fao_move_t legal_moves[256];
     int legal_count;
